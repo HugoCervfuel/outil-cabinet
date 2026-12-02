@@ -173,9 +173,9 @@ internal sealed class DemoTextModel : ITextModel
                    + "Je vous propose d'en discuter lors d'un rendez-vous le [date à convenir].\n\nJe vous prie de croire, Cher Monsieur, en l'assurance de mes sentiments dévoués.";
         }
 
-        return "Les faits\nM. Martin a déclaré un sinistre (infiltrations dans la cave) le 18 novembre 2024 [Courrier Axa.pdf, p. 1]. Axa a refusé sa garantie le 7 janvier 2025 pour défaut d'entretien.\n\n"
+        return "Les faits\nM. Martin a déclaré un sinistre (infiltrations dans la cave) le 18 novembre 2024 [Courrier Axa.pdf]. Axa a refusé sa garantie le 7 janvier 2025 pour défaut d'entretien.\n\n"
                + "Les points en litige\nL'application de l'exclusion pour défaut d'entretien, et le montant de l'indemnité (vétusté de 20 % retenue par l'expert).\n\n"
-               + "Les pièces importantes\nLe rapport d'expertise judiciaire [Expertise judiciaire.pdf, p. 2-4].\n\n"
+               + "Les pièces importantes\nLe rapport d'expertise judiciaire [Expertise judiciaire.pdf].\n\n"
                + "Les points à vérifier\nLa date exacte de la dernière visite d'entretien de la façade [à demander au client].";
     }
 }

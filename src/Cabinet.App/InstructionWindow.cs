@@ -37,6 +37,7 @@ internal sealed class InstructionWindow : Window
     private readonly ComboBox _draftKind = new() { MinWidth = 260 };
     private readonly TextBox _draftInstructions = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, Height = 70, PlaceholderText = "Consignes : à qui, dans quel but, quel ton, points à aborder…" };
     private readonly TextBox _draft = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 280 };
+    private readonly ContentControl _draftDetails = new();
     private readonly List<Button> _actions = new();
     private IReadOnlyList<Dossier> _dossiers = Array.Empty<Dossier>();
     private bool _busy;
@@ -171,6 +172,7 @@ internal sealed class InstructionWindow : Window
         Ui.Row(8,
             Action(Ui.Primary("Rédiger le premier jet", () => _ = DraftAsync())),
             Ui.Secondary("Copier", () => _ = CopyAsync(_draft.Text ?? ""))),
+        _draftDetails,
         _draft));
 
     private static Control Scroll(Control content) => new ScrollViewer { Content = content, Padding = new Thickness(0, 8, 8, 0) };
@@ -209,28 +211,32 @@ internal sealed class InstructionWindow : Window
         {
             try
             {
-                return (Name: Path.GetFileName(path), Pages: DocumentReader.Read(path), Error: (string?)null);
+                return (Name: Path.GetFileName(path), Path: path, Pages: DocumentReader.Read(path), Error: (string?)null);
             }
             catch (Exception ex) when (ex is NotSupportedException)
             {
-                return (Name: Path.GetFileName(path), Pages: (IReadOnlyList<PiecePage>)Array.Empty<PiecePage>(), Error: ex.Message);
+                return (Name: Path.GetFileName(path), Path: path, Pages: (IReadOnlyList<PiecePage>)Array.Empty<PiecePage>(), Error: ex.Message);
             }
             catch (Exception)
             {
-                return (Name: Path.GetFileName(path), Pages: (IReadOnlyList<PiecePage>)Array.Empty<PiecePage>(), Error: "fichier illisible ou protégé par un mot de passe");
+                return (Name: Path.GetFileName(path), Path: path, Pages: (IReadOnlyList<PiecePage>)Array.Empty<PiecePage>(), Error: "fichier illisible ou protégé par un mot de passe");
             }
         }).ToList());
 
         var refused = new List<string>();
-        foreach (var (name, pages, error) in read)
+        foreach (var (name, path, pages, error) in read)
         {
-            if (error is null)
+            if (error is not null)
             {
-                Desk.AddPiece(dossier.Id, name, pages);
+                refused.Add($"{name} ({error})");
+            }
+            else if (Desk.FindDuplicate(dossier.Id, pages, path) is { } existing)
+            {
+                refused.Add($"{name} (déjà dans le dossier : « {existing.FileName} »)");
             }
             else
             {
-                refused.Add($"{name} ({error})");
+                Desk.AddPiece(dossier.Id, name, pages, path);
             }
         }
 
@@ -296,6 +302,13 @@ internal sealed class InstructionWindow : Window
             var info = Ui.Column(2,
                 Ui.Text(piece.FileName, 13, bold: true),
                 Ui.Text($"{piece.Pages.Count} page(s) · {state}", 12, brush: brush));
+            var unread = piece.UnreadPages();
+            if (!piece.LooksScanned && unread.Count > 0)
+            {
+                var pages = PageList.Describe(unread);
+                info.Children.Add(Ui.Text(char.ToUpperInvariant(pages[0]) + pages[1..] + " sans texte (scans) : non lues par l'outil", 12, brush: "Warn"));
+            }
+
             var remove = new Button { Content = "✕", Classes = { "flat" }, Foreground = Ui.Brush("Ink3"), VerticalAlignment = VerticalAlignment.Top };
             ToolTip.SetTip(remove, "Retirer la pièce de l'outil (le fichier d'origine n'est pas touché)");
             remove.Click += (_, _) =>
@@ -304,9 +317,18 @@ internal sealed class InstructionWindow : Window
                 RefreshPieces();
                 RefreshChronology();
             };
-            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto") };
-            Grid.SetColumn(remove, 1);
+            var row = new Grid { ColumnDefinitions = new ColumnDefinitions("*,Auto,Auto") };
+            Grid.SetColumn(remove, 2);
             row.Children.Add(info);
+            if (piece.OriginalPath is not null)
+            {
+                var open = new Button { Content = "Ouvrir", Classes = { "flat" }, Foreground = Ui.Brush("Ink2"), VerticalAlignment = VerticalAlignment.Top };
+                ToolTip.SetTip(open, "Ouvrir le fichier d'origine");
+                open.Click += (_, _) => _ = OpenPieceAsync(piece, page: null);
+                Grid.SetColumn(open, 1);
+                row.Children.Add(open);
+            }
+
             row.Children.Add(remove);
             _pieces.Children.Add(row);
         }
@@ -369,6 +391,7 @@ internal sealed class InstructionWindow : Window
             if (!result.IsError)
             {
                 _draft.Text = result.Text;
+                _draftDetails.Content = Details(result);
             }
 
             return result.IsError ? result.Text : "";
@@ -432,6 +455,7 @@ internal sealed class InstructionWindow : Window
         }
 
         _draft.Text = "";
+        _draftDetails.Content = null;
         ShowProgress("");
         _ = ReadPendingPiecesAsync();
     }
@@ -454,7 +478,13 @@ internal sealed class InstructionWindow : Window
         var list = Ui.Column(6);
         foreach (var line in Chronology.ToText(events).Split('\n'))
         {
-            list.Children.Add(new SelectableTextBlock { Text = line, TextWrapping = TextWrapping.Wrap, FontSize = 13 });
+            var block = new SelectableTextBlock { Text = line, TextWrapping = TextWrapping.Wrap, FontSize = 13 };
+            if (line.Contains("⚠ à vérifier", StringComparison.Ordinal))
+            {
+                block.Foreground = Ui.Brush("Warn");
+            }
+
+            list.Children.Add(block);
         }
 
         list.Children.Add(Ui.Secondary("Copier la chronologie", () => _ = CopyAsync(Chronology.ToText(events))));
@@ -479,6 +509,7 @@ internal sealed class InstructionWindow : Window
             var block = Ui.Column(4,
                 Ui.Text(result.Title["Question : ".Length..], 13, bold: true),
                 new SelectableTextBlock { Text = result.Text, TextWrapping = TextWrapping.Wrap, FontSize = 13 },
+                Details(result),
                 Ui.Text(result.At.ToLocalTime().ToString("dd/MM/yyyy HH:mm", Format.French), 11, brush: "Ink3"));
             _answers.Children.Add(new Border
             {
@@ -500,9 +531,64 @@ internal sealed class InstructionWindow : Window
 
         target.Content = Ui.Column(8,
             new SelectableTextBlock { Text = result.Text, TextWrapping = TextWrapping.Wrap, FontSize = 13 },
+            Details(result),
             Ui.Row(8,
                 Ui.Secondary("Copier", () => _ = CopyAsync(result.Text)),
                 Ui.Text("Rédigé le " + result.At.ToLocalTime().ToString("dd/MM/yyyy à HH:mm", Format.French) + " · à relire", 11, brush: "Ink3")));
+    }
+
+    /// <summary>
+    /// Ce qui accompagne un résultat : les avertissements (pages non lues, pièces écartées, citations à vérifier)
+    /// et les passages des pièces réellement transmis à l'IA, chacun avec sa pièce, sa page et un bouton pour l'ouvrir.
+    /// </summary>
+    private Control Details(InstructionResult result)
+    {
+        var panel = Ui.Column(6);
+        foreach (var warning in result.Warnings ?? Array.Empty<string>())
+        {
+            panel.Children.Add(Ui.Text("⚠ " + warning, 12, brush: "Warn"));
+        }
+
+        var sources = result.Sources ?? Array.Empty<ResultSource>();
+        if (sources.Count > 0)
+        {
+            var list = Ui.Column(10);
+            var pieces = Current is { } dossier ? Desk.Pieces(dossier.Id) : Array.Empty<Piece>();
+            foreach (var source in sources)
+            {
+                var title = Ui.Row(8, Ui.Text($"{source.FileName}, p. {source.Page}", 12, bold: true));
+                if (pieces.FirstOrDefault(p => p.Id == source.PieceId) is { OriginalPath: not null } piece)
+                {
+                    title.Children.Add(Ui.Secondary("Ouvrir la pièce", () => _ = OpenPieceAsync(piece, source.Page)));
+                }
+
+                list.Children.Add(Ui.Column(4, title, new SelectableTextBlock { Text = source.Text, TextWrapping = TextWrapping.Wrap, FontSize = 12, Foreground = Ui.Brush("Ink2") }));
+            }
+
+            panel.Children.Add(new Expander
+            {
+                Header = sources.Count == 1 ? "Le passage transmis à l'IA" : $"Les {sources.Count} passages transmis à l'IA",
+                Content = list,
+                HorizontalAlignment = HorizontalAlignment.Stretch,
+            });
+        }
+
+        return panel;
+    }
+
+    /// <summary>Ouvre le fichier d'origine avec l'application habituelle (lecteur PDF, Word, messagerie).</summary>
+    private async Task OpenPieceAsync(Piece piece, int? page)
+    {
+        if (piece.OriginalPath is not { } path || !File.Exists(path))
+        {
+            ShowProgress($"Fichier introuvable : « {piece.FileName} » a été déplacé ou renommé depuis son ajout.");
+            return;
+        }
+
+        var opened = await Launcher.LaunchFileInfoAsync(new FileInfo(path));
+        ShowProgress(!opened ? $"Impossible d'ouvrir « {piece.FileName} »."
+            : page is { } p ? $"« {piece.FileName} » est ouverte : le passage est à la page {p}."
+            : "");
     }
 
     private async Task CopyAsync(string text)
