@@ -179,4 +179,131 @@ public class InstructionReviewTests : IDisposable
         Assert.Contains("Constat.pdf (toutes les pages)", warning);
         Assert.DoesNotContain("Devis.pdf", warning);
     }
+
+    // ---- 3. Sources vérifiées ------------------------------------------------------------------------
+
+    private const string Contestation = "Monsieur Durand, je conteste votre facture F-2023-112 : les travaux supplémentaires n'ont jamais été commandés.";
+    private const string DevisPage1 = "Devis n° 18 pour la rénovation de la salle de bains, signé le 10 février.";
+    private const string DevisPage2 = "Délai d'exécution : huit semaines à compter du démarrage du chantier.";
+
+    [Fact]
+    public async Task Answer_CitationsOutsideTheTransmittedExtracts_AreFlagged()
+    {
+        var model = new ScriptedModel
+        {
+            Answer = "Le client a contesté la facture [Contestation.eml, p. 1] ; voir aussi [Facture_Durand.pdf, p. 9] et [Devis.pdf, p. 2]. Montant : [montant exact].",
+        };
+        var desk = Desk(model);
+        desk.AddPiece(_dossier.Id, "Contestation.eml", Pages(Contestation));
+        desk.AddPiece(_dossier.Id, "Devis.pdf", Pages(DevisPage1, DevisPage2));
+
+        var result = await desk.AskAsync(_dossier.Id, "Où le client a-t-il contesté la facture F-2023-112 ?", CancellationToken.None);
+
+        var warning = Assert.Single(result.Warnings ?? Array.Empty<string>(), w => w.StartsWith("Citations à vérifier", StringComparison.Ordinal));
+        Assert.Contains("[Facture_Durand.pdf, p. 9] : aucune pièce du dossier ne porte ce nom", warning);
+        Assert.Contains("[Devis.pdf, p. 2] : cette page n'a pas été transmise à l'IA", warning);
+        Assert.DoesNotContain("Contestation.eml", warning);
+        Assert.DoesNotContain("montant exact", warning);
+    }
+
+    [Fact]
+    public async Task Answer_CitingAPageThatDoesNotExist_IsFlagged()
+    {
+        var desk = Desk(new ScriptedModel { Answer = "Voir [Devis.pdf, p. 7]." });
+        desk.AddPiece(_dossier.Id, "Devis.pdf", Pages(DevisPage1, DevisPage2));
+
+        var result = await desk.AskAsync(_dossier.Id, "Quel est le délai d'exécution du devis ?", CancellationToken.None);
+
+        Assert.Contains(result.Warnings ?? Array.Empty<string>(), w => w.Contains("[Devis.pdf, p. 7] : la pièce n'a que 2 pages", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Answer_CitationsMatchingTheExtracts_RaiseNoWarning()
+    {
+        var desk = Desk(new ScriptedModel { Answer = "Par courriel [contestation.eml, page 1], le client conteste la facture." });
+        desk.AddPiece(_dossier.Id, "Contestation.eml", Pages(Contestation));
+
+        var result = await desk.AskAsync(_dossier.Id, "Où le client a-t-il contesté la facture F-2023-112 ?", CancellationToken.None);
+
+        Assert.Empty(result.Warnings ?? Array.Empty<string>());
+    }
+
+    [Fact]
+    public async Task Answer_KeepsTheExtractsItWasGiven_WithPieceAndPage()
+    {
+        var desk = Desk(new ScriptedModel());
+        var piece = desk.AddPiece(_dossier.Id, "Contestation.eml", Pages(Contestation));
+
+        await desk.AskAsync(_dossier.Id, "Où le client a-t-il contesté la facture F-2023-112 ?", CancellationToken.None);
+
+        var stored = Desk(new ScriptedModel()).Results(_dossier.Id).Single();
+        var source = Assert.Single(stored.Sources ?? Array.Empty<ResultSource>());
+        Assert.Equal(piece.Id, source.PieceId);
+        Assert.Equal("Contestation.eml", source.FileName);
+        Assert.Equal(1, source.Page);
+        Assert.Contains("je conteste votre facture", source.Text);
+    }
+
+    [Fact]
+    public void Piece_RemembersWhereTheOriginalFileIs()
+    {
+        var path = Path.Combine(_folder, "Contestation.eml");
+        Desk(new ScriptedModel()).AddPiece(_dossier.Id, "Contestation.eml", Pages(Contestation), path);
+
+        Assert.Equal(path, Desk(new ScriptedModel()).Pieces(_dossier.Id).Single().OriginalPath);
+    }
+
+    [Fact]
+    public async Task Answer_WordsFoundInNoPiece_AreReported()
+    {
+        var desk = Desk(new ScriptedModel());
+        desk.AddPiece(_dossier.Id, "Devis.pdf", Pages("Montant total du devis : 18 400 euros TTC."));
+
+        var result = await desk.AskAsync(_dossier.Id, "Quel est le montant de l'astreinte ?", CancellationToken.None);
+
+        var warning = Assert.Single(result.Warnings ?? Array.Empty<string>());
+        Assert.Contains("« astreinte »", warning);
+        Assert.DoesNotContain("montant", warning);
+    }
+
+    [Fact]
+    public async Task Answer_WhenNoPassageMatches_TheLawyerIsTold()
+    {
+        var desk = Desk(new ScriptedModel());
+        desk.AddPiece(_dossier.Id, "Devis.pdf", Pages(DevisPage1));
+
+        var result = await desk.AskAsync(_dossier.Id, "Qu'a constaté le commissaire de justice ?", CancellationToken.None);
+
+        Assert.Contains(result.Warnings ?? Array.Empty<string>(), w => w.StartsWith("Aucun passage des pièces", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Chronology_ChecksEachDateAgainstThePageItCites()
+    {
+        var model = new ScriptedModel
+        {
+            Digest = """
+                {"resume":"Rapport d'expertise.","evenements":[
+                  {"date":"2024-01-12","fait":"Réunion d'expertise","page":1},
+                  {"date":"2023-06-02","fait":"Achèvement des travaux","page":1},
+                  {"date":"2023-07-14","fait":"Réception des travaux","page":2}]}
+                """,
+        };
+        var desk = Desk(model);
+        var piece = desk.AddPiece(_dossier.Id, "Expertise.pdf", Pages(
+            "Réunion d'expertise sur place le 12 janvier 2024, en présence de M. Leroy.",
+            "Les travaux ont été achevés le 2 juin 2023 selon le cahier de chantier."));
+        await desk.DigestAsync(piece.Id, CancellationToken.None);
+
+        var events = desk.Chronology(_dossier.Id);
+
+        Assert.Equal(new[] { "Achèvement des travaux", "Réception des travaux", "Réunion d'expertise" }, events.Select(e => e.Fact));
+        // Date retrouvée sur une autre page que celle citée : la page est corrigée.
+        Assert.Equal(("Expertise.pdf, p. 2", (string?)null), (events[0].Source, events[0].Check));
+        // Date introuvable dans la pièce : signalée.
+        Assert.Equal("date non retrouvée dans la pièce", events[1].Check);
+        Assert.EndsWith("⚠ à vérifier : date non retrouvée dans la pièce", Chronology.ToText(events).Split('\n')[1]);
+        // Date retrouvée à la page citée.
+        Assert.Equal(("Expertise.pdf, p. 1", (string?)null), (events[2].Source, events[2].Check));
+    }
 }

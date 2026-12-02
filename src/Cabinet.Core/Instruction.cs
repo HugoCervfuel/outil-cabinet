@@ -9,7 +9,8 @@ namespace Cabinet.Core;
 public sealed record PiecePage(int Number, string Text);
 
 /// <summary>Une pièce du dossier, déposée par l'avocat. Son texte reste chiffré sur le poste.</summary>
-public sealed record Piece(Guid Id, Guid DossierId, string FileName, DateTimeOffset AddedAt, IReadOnlyList<PiecePage> Pages, bool LooksScanned)
+/// <param name="OriginalPath">Le fichier d'origine sur le disque, pour l'ouvrir depuis l'outil (il n'est jamais modifié).</param>
+public sealed record Piece(Guid Id, Guid DossierId, string FileName, DateTimeOffset AddedAt, IReadOnlyList<PiecePage> Pages, bool LooksScanned, string? OriginalPath = null)
 {
     /// <summary>En dessous de ce nombre de caractères visibles, une page est considérée comme sans texte (scan, photo).</summary>
     public const int MinReadableCharacters = 20;
@@ -45,8 +46,11 @@ public static class PageList
     }
 }
 
-/// <summary>Un fait daté repéré dans une pièce, avec sa source (« Expertise.pdf, p. 3 »).</summary>
-public sealed record DatedEvent(string Date, string Fact, string Source);
+/// <summary>
+/// Un fait daté repéré dans une pièce, avec sa source (« Expertise.pdf, p. 3 »). <paramref name="Check"/> dit ce
+/// qu'il faut vérifier quand la date n'a pas été retrouvée telle quelle dans la pièce.
+/// </summary>
+public sealed record DatedEvent(string Date, string Fact, string Source, string? Check = null);
 
 /// <summary>Ce que l'IA a retenu d'une pièce : un résumé et les faits datés.</summary>
 public sealed record PieceDigest(Guid PieceId, string Summary, IReadOnlyList<DatedEvent> Events);
@@ -65,7 +69,11 @@ public sealed record InstructionResult(
     string Text,
     DateTimeOffset At,
     bool IsError = false,
-    IReadOnlyList<string>? Warnings = null);
+    IReadOnlyList<string>? Warnings = null,
+    IReadOnlyList<ResultSource>? Sources = null);
+
+/// <summary>Un extrait de pièce réellement transmis à l'IA pour produire un résultat.</summary>
+public sealed record ResultSource(Guid PieceId, string FileName, int Page, string Text);
 
 /// <summary>Le texte confié au modèle, les extraits réellement transmis et les pièces écartées faute de place.</summary>
 public sealed record PromptText(string Text, IReadOnlyList<Chunk> Extracts, IReadOnlyList<string> OmittedPieces, int PieceCount);
@@ -206,6 +214,40 @@ public static class Retriever
             .ToList();
     }
 
+    /// <summary>Mots que l'avocat emploie dans ses questions mais que les pièces disent rarement ainsi.</summary>
+    private static readonly HashSet<string> GenericWords = new(StringComparer.Ordinal)
+    {
+        "client", "cliente", "clients", "clientes", "adversaire", "adverse", "adverses", "partie", "parties", "dossier",
+        "piece", "pieces", "document", "documents", "lieu", "chose", "fait", "faits", "date", "dates", "moment",
+    };
+
+    /// <summary>
+    /// Les mots significatifs de la question qu'aucune pièce lue ne contient, tels qu'écrits par l'avocat. Rien n'est
+    /// signalé quand un extrait retenu couvre plus de la moitié de la question : la recherche a alors trouvé l'essentiel.
+    /// </summary>
+    public static IReadOnlyList<string> MissingWords(string question, IReadOnlyList<Chunk> chunks, IReadOnlyList<Chunk> extracts)
+    {
+        var words = Regex.Matches(question, @"[\p{L}\p{N}]+")
+            .Select(m => (Word: m.Value.ToLowerInvariant(), Token: TextNormalizer.Normalize(m.Value)))
+            .Where(w => (w.Token.Length >= 3 || w.Token.All(char.IsDigit)) && !StopWords.Contains(w.Token) && !GenericWords.Contains(w.Token))
+            .Select(w => (w.Word, Term: Stem(w.Token)))
+            .DistinctBy(w => w.Term)
+            .ToList();
+        if (words.Count == 0)
+        {
+            return Array.Empty<string>();
+        }
+
+        var best = extracts.Select(e => Terms(e.Text).ToHashSet(StringComparer.Ordinal)).Select(t => words.Count(w => t.Contains(w.Term))).DefaultIfEmpty(0).Max();
+        if (best * 2 > words.Count)
+        {
+            return Array.Empty<string>();
+        }
+
+        var present = chunks.SelectMany(c => Terms(c.Text)).ToHashSet(StringComparer.Ordinal);
+        return words.Where(w => !present.Contains(w.Term)).Select(w => w.Word).ToList();
+    }
+
     private static IEnumerable<string> Terms(string text)
         => TextNormalizer.Tokens(text)
             .Where(t => (t.Length >= 3 || t.All(char.IsDigit)) && !StopWords.Contains(t))
@@ -283,6 +325,11 @@ public static class DigestParser
     }
 }
 
+public enum DatePrecision { Day, Month, Year }
+
+/// <summary>Une date et sa précision : « 2023-03 » est un mois, pas le 1er mars.</summary>
+public readonly record struct FuzzyDate(DateOnly Date, DatePrecision Precision);
+
 /// <summary>La chronologie du dossier, construite sans IA à partir des faits datés de chaque pièce.</summary>
 public static partial class Chronology
 {
@@ -292,7 +339,10 @@ public static partial class Chronology
         ["juillet"] = 7, ["aout"] = 8, ["septembre"] = 9, ["octobre"] = 10, ["novembre"] = 11, ["decembre"] = 12,
     };
 
-    public static DateOnly? ParseDate(string? text)
+    public static DateOnly? ParseDate(string? text) => Parse(text)?.Date;
+
+    /// <summary>Lit une date et sa précision (jour, mois ou année) ; null si le texte n'est pas une date reconnue.</summary>
+    public static FuzzyDate? Parse(string? text)
     {
         var value = TextNormalizer.Normalize(text);
         if (value.Length == 0)
@@ -303,37 +353,40 @@ public static partial class Chronology
         Match m;
         if ((m = IsoDate().Match(value)).Success)
         {
-            return Make(m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value);
+            return Make(m.Groups[1].Value, m.Groups[2].Value, m.Groups[3].Value, DatePrecision.Day);
         }
 
         if ((m = FrenchNumericDate().Match(value)).Success)
         {
             var year = m.Groups[3].Value.Length == 2 ? "20" + m.Groups[3].Value : m.Groups[3].Value;
-            return Make(year, m.Groups[2].Value, m.Groups[1].Value);
+            return Make(year, m.Groups[2].Value, m.Groups[1].Value, DatePrecision.Day);
         }
 
         if ((m = YearMonth().Match(value)).Success)
         {
-            return Make(m.Groups[1].Value, m.Groups[2].Value, "1");
+            return Make(m.Groups[1].Value, m.Groups[2].Value, "1", DatePrecision.Month);
         }
 
         if ((m = DayMonthNameYear().Match(value)).Success && Months.TryGetValue(m.Groups[2].Value, out var month))
         {
-            return Make(m.Groups[3].Value, month.ToString(CultureInfo.InvariantCulture), m.Groups[1].Value);
+            return Make(m.Groups[3].Value, month.ToString(CultureInfo.InvariantCulture), m.Groups[1].Value, DatePrecision.Day);
         }
 
         if ((m = MonthNameYear().Match(value)).Success && Months.TryGetValue(m.Groups[1].Value, out var month2))
         {
-            return Make(m.Groups[2].Value, month2.ToString(CultureInfo.InvariantCulture), "1");
+            return Make(m.Groups[2].Value, month2.ToString(CultureInfo.InvariantCulture), "1", DatePrecision.Month);
         }
 
         if ((m = YearOnly().Match(value)).Success)
         {
-            return Make(m.Groups[1].Value, "1", "1");
+            return Make(m.Groups[1].Value, "1", "1", DatePrecision.Year);
         }
 
         return null;
     }
+
+    /// <summary>Le nom du mois, sans accent, tel qu'il est comparé dans les pièces (« fevrier », « aout »).</summary>
+    public static string MonthName(int month) => Months.First(kv => kv.Value == month).Key;
 
     public static IReadOnlyList<DatedEvent> Build(IEnumerable<PieceDigest> digests)
     {
@@ -346,10 +399,13 @@ public static partial class Chronology
             if (index >= 0)
             {
                 var existing = merged[index].Event;
-                if (!existing.Source.Contains(e.Source, StringComparison.Ordinal))
+                // Une seule source confirmée suffit pour que le fait le soit.
+                var check = existing.Check is null || e.Check is null ? null : existing.Check;
+                merged[index] = (date, existing with
                 {
-                    merged[index] = (date, existing with { Source = existing.Source + " ; " + e.Source });
-                }
+                    Source = existing.Source.Contains(e.Source, StringComparison.Ordinal) ? existing.Source : existing.Source + " ; " + e.Source,
+                    Check = check,
+                });
 
                 continue;
             }
@@ -372,14 +428,14 @@ public static partial class Chronology
             var date = ParseDate(e.Date) is { } d && Regex.IsMatch(e.Date, @"\d{1,2}[/\-]\d{1,2}|\d{1,2}(er)?\s+\p{L}+\s+\d{4}")
                 ? d.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)
                 : string.IsNullOrWhiteSpace(e.Date) ? "Date inconnue" : e.Date;
-            return $"{date} — {e.Fact} ({e.Source})";
+            return $"{date} — {e.Fact} ({e.Source})" + (e.Check is { } check ? $" ⚠ à vérifier : {check}" : "");
         }));
 
-    private static DateOnly? Make(string year, string month, string day)
+    private static FuzzyDate? Make(string year, string month, string day, DatePrecision precision)
     {
         try
         {
-            return new DateOnly(int.Parse(year, CultureInfo.InvariantCulture), int.Parse(month, CultureInfo.InvariantCulture), int.Parse(day, CultureInfo.InvariantCulture));
+            return new FuzzyDate(new DateOnly(int.Parse(year, CultureInfo.InvariantCulture), int.Parse(month, CultureInfo.InvariantCulture), int.Parse(day, CultureInfo.InvariantCulture)), precision);
         }
         catch (ArgumentOutOfRangeException)
         {
@@ -435,7 +491,8 @@ public static class InstructionPrompts
     public const string SummarySystem =
         "Tu aides un avocat français à instruire un dossier. Rédige une synthèse claire du dossier, en français, avec ces parties : " +
         "les faits ; les positions des parties ; les points en litige ; les pièces importantes ; les points à vérifier. " +
-        "Cite les pièces entre crochets, par exemple [Expertise.pdf, p. 3], quand c'est possible. " + DataRule;
+        "Cite les pièces entre crochets par leur nom exact, par exemple [Expertise.pdf] : tu ne disposes que de leurs résumés, " +
+        "n'indique donc aucun numéro de page. " + DataRule;
 
     public const string QuestionSystem =
         "Tu aides un avocat français à instruire un dossier. Réponds à sa question UNIQUEMENT à partir des extraits de pièces fournis. " +
@@ -614,11 +671,11 @@ public sealed class InstructionDesk
         }
     }
 
-    public Piece AddPiece(Guid dossierId, string fileName, IReadOnlyList<PiecePage> pages)
+    public Piece AddPiece(Guid dossierId, string fileName, IReadOnlyList<PiecePage> pages, string? originalPath = null)
     {
         var characters = pages.Sum(p => p.Text.Count(c => !char.IsWhiteSpace(c)));
         var looksScanned = characters < 20 * Math.Max(1, pages.Count);
-        var piece = new Piece(Guid.NewGuid(), dossierId, fileName, _clock(), pages, looksScanned);
+        var piece = new Piece(Guid.NewGuid(), dossierId, fileName, _clock(), pages, looksScanned, originalPath);
         lock (_gate)
         {
             var pieces = LoadPieces(dossierId);
@@ -705,11 +762,16 @@ public sealed class InstructionDesk
         return digest;
     }
 
+    /// <summary>La chronologie du dossier, chaque date étant vérifiée dans sa pièce (voir <see cref="DateCheck"/>).</summary>
     public IReadOnlyList<DatedEvent> Chronology(Guid dossierId)
     {
         lock (_gate)
         {
-            return Core.Chronology.Build(LoadDigests(dossierId));
+            var pieces = LoadPieces(dossierId).ToDictionary(p => p.Id);
+            var checkedDigests = LoadDigests(dossierId).Select(d => pieces.TryGetValue(d.PieceId, out var piece)
+                ? d with { Events = d.Events.Select(e => DateCheck.Verify(piece, e)).ToList() }
+                : d);
+            return Core.Chronology.Build(checkedDigests);
         }
     }
 
@@ -725,9 +787,21 @@ public sealed class InstructionDesk
     public async Task<InstructionResult> AskAsync(Guid dossierId, string question, CancellationToken cancellationToken)
     {
         var dossier = DossierOrThrow(dossierId);
-        var extracts = Retriever.Search(question, SearchChunks(dossierId), 6);
+        var chunks = SearchChunks(dossierId);
+        var extracts = Retriever.Search(question, chunks, 6);
+        var search = new List<string>();
+        if (extracts.Count == 0)
+        {
+            search.Add("Aucun passage des pièces ne correspond à la question : la réponse ne peut s'appuyer que sur les résumés des pièces, sans page précise.");
+        }
+        else if (Retriever.MissingWords(question, chunks, extracts) is { Count: > 0 } missing)
+        {
+            search.Add("Ces mots de la question n'apparaissent dans aucune pièce lue : " + string.Join(", ", missing.Select(w => $"« {w} »")) +
+                       ". La réponse ne peut pas s'appuyer sur eux.");
+        }
+
         return await RunAsync(dossierId, "Question : " + question.Trim(), InstructionPrompts.QuestionSystem,
-            InstructionPrompts.QuestionUser(dossier, question, extracts, DigestLines(dossierId)), cancellationToken);
+            InstructionPrompts.QuestionUser(dossier, question, extracts, DigestLines(dossierId)), cancellationToken, search);
     }
 
     public async Task<InstructionResult> DraftAsync(Guid dossierId, DraftKind kind, string instructions, CancellationToken cancellationToken)
@@ -766,7 +840,7 @@ public sealed class InstructionDesk
         }
     }
 
-    private async Task<InstructionResult> RunAsync(Guid dossierId, string title, string system, PromptText prompt, CancellationToken cancellationToken)
+    private async Task<InstructionResult> RunAsync(Guid dossierId, string title, string system, PromptText prompt, CancellationToken cancellationToken, IReadOnlyList<string>? searchWarnings = null)
     {
         string text;
         try
@@ -797,7 +871,14 @@ public sealed class InstructionDesk
             warnings.Add(omitted);
         }
 
-        var result = new InstructionResult(Guid.NewGuid(), dossierId, title, text, _clock(), Warnings: warnings);
+        warnings.AddRange(searchWarnings ?? Array.Empty<string>());
+        if (CitationCheck.Warning(text, Pieces(dossierId), prompt.Extracts) is { } citations)
+        {
+            warnings.Add(citations);
+        }
+
+        var sources = prompt.Extracts.Select(c => new ResultSource(c.PieceId, c.FileName, c.Page, c.Text)).ToList();
+        var result = new InstructionResult(Guid.NewGuid(), dossierId, title, text, _clock(), Warnings: warnings, Sources: sources);
         lock (_gate)
         {
             var results = LoadResults(dossierId);
