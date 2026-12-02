@@ -142,4 +142,41 @@ public class InstructionReviewTests : IDisposable
         Assert.True(user.Length <= InstructionPrompts.MaxPromptCharacters);
         Assert.Contains("[Contestation.eml, p. 1]", user);
     }
+
+    // ---- 2. Pages sans texte (scans) -----------------------------------------------------------------
+
+    private const string Typed = "Vous êtes invité à comparaître à l'audience d'orientation du 15 mars 2024 à 9 h 30.";
+
+    [Fact]
+    public void UnreadPages_AreTheScannedPagesOfAMixedPdf()
+    {
+        var piece = Desk(new ScriptedModel()).AddPiece(_dossier.Id, "Assignation.pdf", Pages(Typed, Typed, Typed, "", " \n ", "", "12"));
+        Assert.False(piece.LooksScanned);
+        Assert.Equal(new[] { 4, 5, 6, 7 }, piece.UnreadPages());
+    }
+
+    [Theory]
+    [InlineData(new[] { 3 }, "page 3")]
+    [InlineData(new[] { 4, 5, 6, 7 }, "pages 4 à 7")]
+    [InlineData(new[] { 2, 4, 5 }, "pages 2 et 4 à 5")]
+    [InlineData(new[] { 1, 3, 5 }, "pages 1, 3 et 5")]
+    public void PageList_IsWrittenAsALawyerWouldSayIt(int[] pages, string expected)
+        => Assert.Equal(expected, PageList.Describe(pages));
+
+    [Fact]
+    public async Task Answers_WarnAboutPagesTheToolCouldNotRead()
+    {
+        var model = new ScriptedModel();
+        var desk = Desk(model);
+        desk.AddPiece(_dossier.Id, "Assignation.pdf", Pages(Typed, Typed, Typed, "", ""));
+        desk.AddPiece(_dossier.Id, "Constat.pdf", Pages("", ""));
+        desk.AddPiece(_dossier.Id, "Devis.pdf", Pages(Typed));
+
+        var result = await desk.AskAsync(_dossier.Id, "Quand a lieu l'audience ?", CancellationToken.None);
+
+        var warning = Assert.Single(result.Warnings ?? Array.Empty<string>());
+        Assert.Contains("Assignation.pdf (pages 4 à 5)", warning);
+        Assert.Contains("Constat.pdf (toutes les pages)", warning);
+        Assert.DoesNotContain("Devis.pdf", warning);
+    }
 }

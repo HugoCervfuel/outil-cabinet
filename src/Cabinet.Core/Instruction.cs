@@ -9,7 +9,41 @@ namespace Cabinet.Core;
 public sealed record PiecePage(int Number, string Text);
 
 /// <summary>Une pièce du dossier, déposée par l'avocat. Son texte reste chiffré sur le poste.</summary>
-public sealed record Piece(Guid Id, Guid DossierId, string FileName, DateTimeOffset AddedAt, IReadOnlyList<PiecePage> Pages, bool LooksScanned);
+public sealed record Piece(Guid Id, Guid DossierId, string FileName, DateTimeOffset AddedAt, IReadOnlyList<PiecePage> Pages, bool LooksScanned)
+{
+    /// <summary>En dessous de ce nombre de caractères visibles, une page est considérée comme sans texte (scan, photo).</summary>
+    public const int MinReadableCharacters = 20;
+
+    /// <summary>Les pages sans texte lisible : en général des pages scannées, que l'outil ne sait pas lire.</summary>
+    public IReadOnlyList<int> UnreadPages()
+        => Pages.Where(p => p.Text.Count(c => !char.IsWhiteSpace(c)) < MinReadableCharacters).Select(p => p.Number).ToList();
+}
+
+/// <summary>Écrit une liste de pages comme on la dirait : « page 3 », « pages 4 à 7 », « pages 2 et 4 à 5 ».</summary>
+public static class PageList
+{
+    public static string Describe(IEnumerable<int> pages)
+    {
+        var sorted = pages.Distinct().Order().ToList();
+        var runs = new List<string>();
+        for (var i = 0; i < sorted.Count;)
+        {
+            var j = i;
+            while (j + 1 < sorted.Count && sorted[j + 1] == sorted[j] + 1)
+            {
+                j++;
+            }
+
+            runs.Add(j > i ? $"{sorted[i]} à {sorted[j]}" : $"{sorted[i]}");
+            i = j + 1;
+        }
+
+        var label = sorted.Count == 1 ? "page " : "pages ";
+        return runs.Count <= 1
+            ? label + string.Concat(runs)
+            : label + string.Join(", ", runs.Take(runs.Count - 1)) + " et " + runs[^1];
+    }
+}
 
 /// <summary>Un fait daté repéré dans une pièce, avec sa source (« Expertise.pdf, p. 3 »).</summary>
 public sealed record DatedEvent(string Date, string Fact, string Source);
@@ -753,6 +787,11 @@ public sealed class InstructionDesk
         }
 
         var warnings = new List<string>();
+        if (UnreadWarning(dossierId) is { } unread)
+        {
+            warnings.Add(unread);
+        }
+
         if (OmittedWarning(prompt) is { } omitted)
         {
             warnings.Add(omitted);
@@ -767,6 +806,23 @@ public sealed class InstructionDesk
         }
 
         return result;
+    }
+
+    /// <summary>Les pièces, ou les pages, que l'outil n'a pas pu lire faute de texte (scans) ; null s'il n'y en a pas.</summary>
+    private string? UnreadWarning(Guid dossierId)
+    {
+        var unread = Pieces(dossierId)
+            .Select(p => (Piece: p, Pages: p.UnreadPages()))
+            .Where(x => x.Piece.LooksScanned || x.Pages.Count > 0)
+            .OrderBy(x => x.Piece.FileName, StringComparer.CurrentCultureIgnoreCase)
+            .Select(x => x.Piece.LooksScanned || x.Pages.Count == x.Piece.Pages.Count
+                ? $"{x.Piece.FileName} (toutes les pages)"
+                : $"{x.Piece.FileName} ({PageList.Describe(x.Pages)})")
+            .ToList();
+        return unread.Count == 0
+            ? null
+            : "Pages sans texte lisible (scans), que l'outil n'a pas pu lire : " + string.Join(" ; ", unread) +
+              ". Une information qui ne figure que sur ces pages ne peut pas être retrouvée : consultez-les vous-même.";
     }
 
     /// <summary>« 3 pièces sur 40 n'ont pas pu être confiées à l'IA locale… », ou null si rien n'a été écarté.</summary>
