@@ -182,7 +182,11 @@ public sealed class OllamaClient : IMailAssistant, ITextModel, IDisposable
         return chat?.Message?.Content ?? throw new OllamaException("Réponse vide de l'IA locale.");
     }
 
-    /// <summary>Texte libre (synthèses, réponses, premiers jets) ou JSON simple (lecture des pièces).</summary>
+    /// <summary>
+    /// Texte libre (synthèses, réponses, premiers jets) ou JSON simple (lecture des pièces). La fenêtre de contexte
+    /// contient le plus long texte de l'instruction (InstructionPrompts.MaxPromptCharacters) et la réponse : au-delà,
+    /// Ollama couperait le texte sans le signaler.
+    /// </summary>
     public async Task<string> GenerateAsync(string system, string user, bool json, CancellationToken cancellationToken)
     {
         var request = new ChatRequest(
@@ -190,7 +194,7 @@ public sealed class OllamaClient : IMailAssistant, ITextModel, IDisposable
             new[] { new ChatMessage("system", system), new ChatMessage("user", user) },
             Stream: false,
             Format: json ? JsonFormat : null,
-            new ChatOptions(Temperature: 0.3, ContextLength: 8192, MaxTokens: 3000),
+            new ChatOptions(Temperature: 0.3, ContextLength: 12288, MaxTokens: 3000),
             KeepAlive: "30m");
 
         using var response = await _http.PostAsJsonAsync("api/chat", request, Json, cancellationToken);

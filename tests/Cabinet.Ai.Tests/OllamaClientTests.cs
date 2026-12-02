@@ -208,6 +208,23 @@ public class OllamaTextGenerationTests
         Assert.True(json.RootElement.GetProperty("options").GetProperty("num_predict").GetInt32() >= 2000);
     }
 
+    /// <summary>
+    /// Le plus long texte que l'instruction peut confier au modèle, plus la réponse, doit tenir dans la fenêtre de
+    /// contexte : sinon Ollama coupe le texte sans le dire. Compte prudent : 3 caractères par jeton en français,
+    /// et 1 000 jetons pour les consignes système.
+    /// </summary>
+    [Fact]
+    public async Task Generate_ContextWindowHoldsTheLongestInstructionPromptAndItsAnswer()
+    {
+        var handler = new Capture();
+        using var client = new OllamaClient("gemma3:12b", handler: handler);
+        await client.GenerateAsync("s", "u", json: false, CancellationToken.None);
+        using var json = System.Text.Json.JsonDocument.Parse(handler.Body!);
+        var options = json.RootElement.GetProperty("options");
+        var needed = Cabinet.Core.InstructionPrompts.MaxPromptCharacters / 3 + 1000 + options.GetProperty("num_predict").GetInt32();
+        Assert.True(options.GetProperty("num_ctx").GetInt32() >= needed, $"num_ctx doit valoir au moins {needed}.");
+    }
+
     [Fact]
     public async Task Generate_Json_AsksForJson()
     {
