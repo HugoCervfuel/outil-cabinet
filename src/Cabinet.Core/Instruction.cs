@@ -10,7 +10,16 @@ public sealed record PiecePage(int Number, string Text);
 
 /// <summary>Une pièce du dossier, déposée par l'avocat. Son texte reste chiffré sur le poste.</summary>
 /// <param name="OriginalPath">Le fichier d'origine sur le disque, pour l'ouvrir depuis l'outil (il n'est jamais modifié).</param>
-public sealed record Piece(Guid Id, Guid DossierId, string FileName, DateTimeOffset AddedAt, IReadOnlyList<PiecePage> Pages, bool LooksScanned, string? OriginalPath = null)
+/// <param name="FileHash">Empreinte SHA-256 du fichier d'origine, pour reconnaître un doublon de pièce scannée.</param>
+public sealed record Piece(
+    Guid Id,
+    Guid DossierId,
+    string FileName,
+    DateTimeOffset AddedAt,
+    IReadOnlyList<PiecePage> Pages,
+    bool LooksScanned,
+    string? OriginalPath = null,
+    string? FileHash = null)
 {
     /// <summary>En dessous de ce nombre de caractères visibles, une page est considérée comme sans texte (scan, photo).</summary>
     public const int MinReadableCharacters = 20;
@@ -339,6 +348,8 @@ public static partial class Chronology
         ["juillet"] = 7, ["aout"] = 8, ["septembre"] = 9, ["octobre"] = 10, ["novembre"] = 11, ["decembre"] = 12,
     };
 
+    private static readonly CultureInfo French = CultureInfo.GetCultureInfo("fr-FR");
+
     public static DateOnly? ParseDate(string? text) => Parse(text)?.Date;
 
     /// <summary>Lit une date et sa précision (jour, mois ou année) ; null si le texte n'est pas une date reconnue.</summary>
@@ -358,7 +369,10 @@ public static partial class Chronology
 
         if ((m = FrenchNumericDate().Match(value)).Success)
         {
-            var year = m.Groups[3].Value.Length == 2 ? "20" + m.Groups[3].Value : m.Groups[3].Value;
+            // Années sur deux chiffres : 98 → 1998, 27 → 2027 (règle du calendrier français, pivot 2049).
+            var year = m.Groups[3].Value.Length == 2
+                ? French.Calendar.ToFourDigitYear(int.Parse(m.Groups[3].Value, CultureInfo.InvariantCulture)).ToString(CultureInfo.InvariantCulture)
+                : m.Groups[3].Value;
             return Make(year, m.Groups[2].Value, m.Groups[1].Value, DatePrecision.Day);
         }
 
@@ -424,12 +438,26 @@ public static partial class Chronology
 
     public static string ToText(IEnumerable<DatedEvent> events)
         => string.Join("\n", events.Select(e =>
+            $"{Display(e.Date)} — {e.Fact} ({e.Source})" + (e.Check is { } check ? $" ⚠ à vérifier : {check}" : "")));
+
+    /// <summary>
+    /// La date telle qu'elle peut être affirmée : un jour (« 02/06/2023 »), un mois (« mars 2023 »), une année, ou le
+    /// texte d'origine s'il n'est pas reconnu. Une date imprécise n'est jamais affichée comme un jour.
+    /// </summary>
+    public static string Display(string? date)
+    {
+        if (Parse(date) is not { } parsed)
         {
-            var date = ParseDate(e.Date) is { } d && Regex.IsMatch(e.Date, @"\d{1,2}[/\-]\d{1,2}|\d{1,2}(er)?\s+\p{L}+\s+\d{4}")
-                ? d.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture)
-                : string.IsNullOrWhiteSpace(e.Date) ? "Date inconnue" : e.Date;
-            return $"{date} — {e.Fact} ({e.Source})" + (e.Check is { } check ? $" ⚠ à vérifier : {check}" : "");
-        }));
+            return string.IsNullOrWhiteSpace(date) ? "Date inconnue" : date.Trim();
+        }
+
+        return parsed.Precision switch
+        {
+            DatePrecision.Day => parsed.Date.ToString("dd/MM/yyyy", CultureInfo.InvariantCulture),
+            DatePrecision.Month => parsed.Date.ToString("MMMM yyyy", French),
+            _ => parsed.Date.ToString("yyyy", CultureInfo.InvariantCulture),
+        };
+    }
 
     private static FuzzyDate? Make(string year, string month, string day, DatePrecision precision)
     {
@@ -452,7 +480,7 @@ public static partial class Chronology
     [GeneratedRegex(@"^(\d{4})-(\d{1,2})$")]
     private static partial Regex YearMonth();
 
-    [GeneratedRegex(@"^(\d{1,2})(?:er)?\s+([a-z]+)\s+(\d{4})$")]
+    [GeneratedRegex(@"^(?:le\s+)?(\d{1,2})(?:er)?\s+([a-z]+)\s+(\d{4})$")]
     private static partial Regex DayMonthNameYear();
 
     [GeneratedRegex(@"^([a-z]+)\s+(\d{4})$")]
@@ -675,7 +703,7 @@ public sealed class InstructionDesk
     {
         var characters = pages.Sum(p => p.Text.Count(c => !char.IsWhiteSpace(c)));
         var looksScanned = characters < 20 * Math.Max(1, pages.Count);
-        var piece = new Piece(Guid.NewGuid(), dossierId, fileName, _clock(), pages, looksScanned, originalPath);
+        var piece = new Piece(Guid.NewGuid(), dossierId, fileName, _clock(), pages, looksScanned, originalPath, HashOf(originalPath));
         lock (_gate)
         {
             var pieces = LoadPieces(dossierId);
@@ -684,6 +712,47 @@ public sealed class InstructionDesk
         }
 
         return piece;
+    }
+
+    /// <summary>
+    /// La pièce de ce dossier qui a déjà le même contenu : même texte, à la mise en forme près (un même e-mail
+    /// enregistré deux fois), ou, pour une pièce sans texte, exactement le même fichier. Null s'il n'y en a pas.
+    /// </summary>
+    public Piece? FindDuplicate(Guid dossierId, IReadOnlyList<PiecePage> pages, string? originalPath)
+    {
+        var text = Fingerprint(pages);
+        var hash = text is null ? HashOf(originalPath) : null;
+        if (text is null && hash is null)
+        {
+            return null;
+        }
+
+        return Pieces(dossierId).FirstOrDefault(p => text is not null ? Fingerprint(p.Pages) == text : p.FileHash == hash);
+    }
+
+    /// <summary>Le texte normalisé d'une pièce, ou null s'il est trop court pour comparer (pièce scannée).</summary>
+    private static string? Fingerprint(IReadOnlyList<PiecePage> pages)
+    {
+        var text = TextNormalizer.Normalize(string.Join(" ", pages.Select(p => p.Text)));
+        return text.Count(c => !char.IsWhiteSpace(c)) < 50 ? null : text;
+    }
+
+    private static string? HashOf(string? path)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var stream = File.OpenRead(path);
+            return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(stream));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     public void RemovePiece(Guid dossierId, Guid pieceId)

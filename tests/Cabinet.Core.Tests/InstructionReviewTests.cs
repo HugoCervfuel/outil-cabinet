@@ -306,4 +306,59 @@ public class InstructionReviewTests : IDisposable
         // Date retrouvée à la page citée.
         Assert.Equal(("Expertise.pdf, p. 1", (string?)null), (events[2].Source, events[2].Check));
     }
+
+    // ---- 4. Dates et doublons ------------------------------------------------------------------------
+
+    [Theory]
+    [InlineData("2023-03", "mars 2023")]
+    [InlineData("2023-02", "février 2023")]
+    [InlineData("mars 2023", "mars 2023")]
+    [InlineData("2023", "2023")]
+    [InlineData("2023-06-02", "02/06/2023")]
+    [InlineData("1er mars 2023", "01/03/2023")]
+    [InlineData("le 3 mars 2023", "03/03/2023")]
+    [InlineData("15/03/98", "15/03/1998")]
+    [InlineData("15/03/27", "15/03/2027")]
+    [InlineData("début juin 2023", "début juin 2023")]
+    [InlineData("", "Date inconnue")]
+    public void ToText_ShowsADateNoMorePreciseThanTheSource(string date, string shown)
+        => Assert.Equal($"{shown} — Fait (A.pdf, p. 1)", Chronology.ToText(new[] { new DatedEvent(date, "Fait", "A.pdf, p. 1") }));
+
+    [Fact]
+    public void Duplicate_SameTextUnderAnotherName_IsFound()
+    {
+        var desk = Desk(new ScriptedModel());
+        var first = desk.AddPiece(_dossier.Id, "Contestation.eml", Pages(Contestation));
+
+        var duplicate = desk.FindDuplicate(_dossier.Id, Pages("  " + Contestation.ToUpperInvariant() + "\n"), originalPath: null);
+
+        Assert.Equal(first.Id, duplicate?.Id);
+        Assert.Null(desk.FindDuplicate(_dossier.Id, Pages(DevisPage1), originalPath: null));
+    }
+
+    [Fact]
+    public void Duplicate_InAnotherDossier_IsNotADuplicate()
+    {
+        var desk = Desk(new ScriptedModel());
+        desk.AddPiece(Guid.NewGuid(), "Contestation.eml", Pages(Contestation));
+
+        Assert.Null(desk.FindDuplicate(_dossier.Id, Pages(Contestation), originalPath: null));
+    }
+
+    [Fact]
+    public void Duplicate_ScannedPieces_AreComparedByTheirFile()
+    {
+        Directory.CreateDirectory(_folder);
+        var scanA = Path.Combine(_folder, "constat.pdf");
+        var scanACopy = Path.Combine(_folder, "constat (copie).pdf");
+        var scanB = Path.Combine(_folder, "photos.pdf");
+        File.WriteAllBytes(scanA, new byte[] { 1, 2, 3, 4 });
+        File.WriteAllBytes(scanACopy, new byte[] { 1, 2, 3, 4 });
+        File.WriteAllBytes(scanB, new byte[] { 9, 9, 9, 9 });
+        var desk = Desk(new ScriptedModel());
+        var first = desk.AddPiece(_dossier.Id, "constat.pdf", Pages("", ""), scanA);
+
+        Assert.Equal(first.Id, desk.FindDuplicate(_dossier.Id, Pages("", ""), scanACopy)?.Id);
+        Assert.Null(desk.FindDuplicate(_dossier.Id, Pages("", ""), scanB));
+    }
 }
