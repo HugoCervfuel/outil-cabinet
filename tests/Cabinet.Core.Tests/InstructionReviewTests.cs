@@ -229,6 +229,17 @@ public class InstructionReviewTests : IDisposable
     }
 
     [Fact]
+    public async Task Answer_CitingAPieceWithSpacesInsteadOfUnderscores_IsRecognised()
+    {
+        var desk = Desk(new ScriptedModel { Answer = "Le client conteste [Contestation Leroy, p. 1]." });
+        desk.AddPiece(_dossier.Id, "03_Contestation_Leroy.eml", Pages(Contestation));
+
+        var result = await desk.AskAsync(_dossier.Id, "Où le client a-t-il contesté la facture F-2023-112 ?", CancellationToken.None);
+
+        Assert.Empty(result.Warnings ?? Array.Empty<string>());
+    }
+
+    [Fact]
     public async Task Answer_KeepsTheExtractsItWasGiven_WithPieceAndPage()
     {
         var desk = Desk(new ScriptedModel());

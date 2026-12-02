@@ -89,8 +89,9 @@ public static partial class CitationCheck
         return close.Count == 1 ? close[0] : null;
     }
 
+    /// <summary>Le nom comparable : sans extension, casse, accents, ni ponctuation (« 05_Rapport_expertise » ~ « rapport expertise »).</summary>
     private static string Key(string fileName)
-        => TextNormalizer.Normalize(FileExtension().Replace(fileName.Trim(), ""));
+        => string.Join(' ', TextNormalizer.Tokens(FileExtension().Replace(fileName.Trim(), "")));
 
     /// <summary>Les pages couvertes par un extrait (« [page N] » au début de chaque page).</summary>
     public static IReadOnlyList<int> PagesOf(Chunk chunk)
