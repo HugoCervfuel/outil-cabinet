@@ -42,6 +42,8 @@ internal sealed class Shell
 
     public InstructionDesk Instruction => _services.Instruction;
 
+    public IScanReader Scans => _services.Scans;
+
     public bool IsDemo => _services.Demo;
 
     public Cabinet.MailSync.MailboxSync Mailbox => _services.Mailbox;

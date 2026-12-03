@@ -19,6 +19,8 @@ internal sealed class AppServices : IDisposable
         Ai = ai;
         _instanceLock = instanceLock;
         Demo = demo;
+        var scans = CreateScanReader();
+        Scans = demo && !scans.CanRead ? new DemoScanReader() : scans;
     }
 
     public WorkSession Session { get; }
@@ -35,8 +37,11 @@ internal sealed class AppServices : IDisposable
 
     public bool Demo { get; }
 
-    /// <summary>La lecture des scans par le moteur du système (Vision sur Mac, Windows.Media.Ocr sous Windows).</summary>
-    public IScanReader Scans { get; } = CreateScanReader();
+    /// <summary>
+    /// La lecture des scans par le moteur du système (Vision sur Mac, Windows.Media.Ocr sous Windows) ; en mode
+    /// démonstration sur un système sans moteur, une lecture fictive.
+    /// </summary>
+    public IScanReader Scans { get; }
 
     internal static IScanReader CreateScanReader()
     {
@@ -161,6 +166,22 @@ internal sealed class DemoAssistant : IMailAssistant
     }
 }
 
+/// <summary>Lecture fictive des scans, en mode démonstration sur un système sans moteur de reconnaissance (Linux).</summary>
+internal sealed class DemoScanReader : IScanReader
+{
+    public bool CanRead => true;
+
+    public string? Notice => null;
+
+    public async Task<string> ReadPageAsync(string path, int pageNumber, CancellationToken cancellationToken)
+    {
+        await Task.Delay(400, cancellationToken);
+        return pageNumber == 1
+            ? "PROCÈS-VERBAL DE CONSTAT\nL'an deux mille vingt-trois, le 12 juin 2023,\nMaître Hélène Roussel, commissaire de justice,\ns'est rendue au domicile de Monsieur Paul Leroy\net constate des infiltrations au plafond de la salle de bains."
+            : $"Suite du constat, page {pageNumber} : photographies des traces d'humidité, relevé du taux d'humidité à 38 %.";
+    }
+}
+
 /// <summary>Réponses fictives pour l'instruction, en mode démonstration.</summary>
 internal sealed class DemoTextModel : ITextModel
 {
@@ -176,6 +197,14 @@ internal sealed class DemoTextModel : ITextModel
 
         if (user.Contains("Question de l'avocat", StringComparison.Ordinal))
         {
+            var constat = System.Text.RegularExpressions.Regex.Match(user, @"\[([^\]\n]+, p\. \d+)\]\n(?:(?!\n\n).)*?commissaire de justice",
+                System.Text.RegularExpressions.RegexOptions.Singleline);
+            if (constat.Success)
+            {
+                return $"Le 12 juin 2023, Maître Hélène Roussel, commissaire de justice, constate des infiltrations au plafond de la salle de bains [{constat.Groups[1].Value}]. "
+                       + "L'expert chiffre les travaux de reprise à 18 400 euros HT [Expertise judiciaire.pdf, p. 3].";
+            }
+
             return "L'expert chiffre les travaux de reprise à 18 400 euros HT et retient une vétusté de 20 % [Expertise judiciaire.pdf, p. 3]. "
                    + "Il rattache les infiltrations à un défaut d'étanchéité de la façade, et non à un défaut d'entretien [Expertise judiciaire.pdf, p. 2].";
         }

@@ -39,6 +39,7 @@ internal sealed class InstructionWindow : Window
     private readonly TextBox _draft = new() { AcceptsReturn = true, TextWrapping = TextWrapping.Wrap, MinHeight = 280 };
     private readonly ContentControl _draftDetails = new();
     private readonly List<Button> _actions = new();
+    private readonly List<Button> _pieceActions = new();
     private IReadOnlyList<Dossier> _dossiers = Array.Empty<Dossier>();
     private bool _busy;
 
@@ -87,7 +88,7 @@ internal sealed class InstructionWindow : Window
                 Top(Ui.Column(8,
                     Ui.Text("Pièces", 15, bold: true),
                     addButton,
-                    Ui.Text("PDF, Word (.docx), textes, e-mails. Vous pouvez aussi les glisser dans cette fenêtre.", 12, brush: "Ink3"))),
+                    Ui.Text("PDF, Word (.docx), textes, e-mails, photos et scans (.jpg, .png, .tif). Vous pouvez aussi les glisser dans cette fenêtre.", 12, brush: "Ink3"))),
                 new ScrollViewer { Content = _pieces, Margin = new Thickness(0, 12, 0, 0) },
             },
         }, new Thickness(0, 0, 12, 0));
@@ -224,23 +225,91 @@ internal sealed class InstructionWindow : Window
         }).ToList());
 
         var refused = new List<string>();
-        foreach (var (name, path, pages, error) in read)
+        try
         {
-            if (error is not null)
+            foreach (var (name, path, pages, error) in read)
             {
-                refused.Add($"{name} ({error})");
+                if (error is not null)
+                {
+                    refused.Add($"{name} ({error})");
+                }
+                else if (Desk.FindDuplicate(dossier.Id, pages, path) is { } existing)
+                {
+                    refused.Add($"{name} (déjà dans le dossier : « {existing.FileName} »)");
+                }
+                else
+                {
+                    Desk.AddPiece(dossier.Id, name, await ReadScansAsync(path, name, pages), path);
+                    RefreshPieces();
+                }
             }
-            else if (Desk.FindDuplicate(dossier.Id, pages, path) is { } existing)
-            {
-                refused.Add($"{name} (déjà dans le dossier : « {existing.FileName} »)");
-            }
-            else
-            {
-                Desk.AddPiece(dossier.Id, name, pages, path);
-            }
+        }
+        catch (OperationCanceledException)
+        {
+            // Fenêtre fermée pendant la lecture d'un scan : les pièces suivantes ne sont pas ajoutées.
+            return;
         }
 
         ShowProgress(refused.Count > 0 ? "Non ajoutées : " + string.Join(" ; ", refused) : "");
+        RefreshPieces();
+        await ReadPendingPiecesAsync();
+    }
+
+    /// <summary>
+    /// Les pages de la pièce, avec ses pages scannées lues par le moteur du système quand il est disponible.
+    /// Une pièce que le moteur ne sait pas ouvrir est ajoutée telle quelle.
+    /// </summary>
+    private async Task<IReadOnlyList<PiecePage>> ReadScansAsync(string path, string name, IReadOnlyList<PiecePage> pages)
+    {
+        if (!_shell.Scans.CanRead)
+        {
+            return pages;
+        }
+
+        var toRead = await Task.Run(() =>
+        {
+            try
+            {
+                return DocumentReader.ScanCandidates(path, pages);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return Array.Empty<int>();
+            }
+        });
+        return toRead.Count == 0
+            ? pages
+            : await ScanReading.RecognizeAsync(path, name, pages, toRead, _shell.Scans, new Progress<string>(ShowProgress), _closing.Token);
+    }
+
+    /// <summary>Lit les pages scannées d'une pièce déjà dans le dossier, puis la fait relire par l'IA.</summary>
+    private async Task ReadScanOfPieceAsync(Piece piece)
+    {
+        if (Current is not { } dossier || piece.OriginalPath is not { } path)
+        {
+            return;
+        }
+
+        if (!File.Exists(path))
+        {
+            ShowProgress($"Fichier introuvable : « {piece.FileName} » a été déplacé ou renommé depuis son ajout.");
+            return;
+        }
+
+        await RunAsync(async _ =>
+        {
+            var before = piece.RecognizedPages().Count;
+            var pages = await ReadScansAsync(path, piece.FileName, piece.Pages);
+            var read = pages.Count(p => p.Recognized) - before;
+            if (read == 0)
+            {
+                return $"Aucun texte n'a pu être lu sur « {piece.FileName} » (écriture manuscrite, copie peu lisible ?) : consultez l'original.";
+            }
+
+            Desk.ReplacePages(dossier.Id, piece.Id, pages);
+            RefreshPieces();
+            return read == 1 ? $"« {piece.FileName} » : une page lue sur le scan." : $"« {piece.FileName} » : {read} pages lues sur le scan.";
+        });
         RefreshPieces();
         await ReadPendingPiecesAsync();
     }
@@ -282,6 +351,7 @@ internal sealed class InstructionWindow : Window
     private void RefreshPieces()
     {
         _pieces.Children.Clear();
+        _pieceActions.Clear();
         if (Current is not { } dossier)
         {
             _pieces.Children.Add(Ui.Text("Aucun dossier. Créez-en un dans « Mes dossiers ».", 13, brush: "Ink3"));
@@ -294,10 +364,11 @@ internal sealed class InstructionWindow : Window
             _pieces.Children.Add(Ui.Text("Aucune pièce pour l'instant.", 13, brush: "Ink3"));
         }
 
+        var scans = _shell.Scans;
         foreach (var piece in pieces.OrderBy(p => p.FileName, StringComparer.CurrentCultureIgnoreCase))
         {
             var (state, brush) = piece.LooksScanned
-                ? ("PDF scanné : texte non lisible pour l'instant", "Warn")
+                ? ("Scan : texte non lu", "Warn")
                 : Desk.NeedsDigest(piece) ? ("À lire par l'IA", "Amber") : ("Lue", "Run");
             var info = Ui.Column(2,
                 Ui.Text(piece.FileName, 13, bold: true),
@@ -305,8 +376,24 @@ internal sealed class InstructionWindow : Window
             var unread = piece.UnreadPages();
             if (!piece.LooksScanned && unread.Count > 0)
             {
-                var pages = PageList.Describe(unread);
-                info.Children.Add(Ui.Text(char.ToUpperInvariant(pages[0]) + pages[1..] + " sans texte (scans) : non lues par l'outil", 12, brush: "Warn"));
+                info.Children.Add(Ui.Text(Capitalize(PageList.Describe(unread)) + " sans texte (scans) : non lues par l'outil", 12, brush: "Warn"));
+            }
+
+            var recognized = piece.RecognizedPages();
+            if (recognized.Count > 0)
+            {
+                var read = recognized.Count == 1 ? "lue" : "lues";
+                info.Children.Add(Ui.Text($"{Capitalize(PageList.Describe(recognized))} {read} automatiquement (scan) : relire l'original avant de citer", 12, brush: "Amber"));
+            }
+
+            if (unread.Count > 0 && scans.CanRead && piece.OriginalPath is not null)
+            {
+                var readScan = Ui.Secondary("Lire le scan", () => _ = ReadScanOfPieceAsync(piece));
+                readScan.IsEnabled = !_busy;
+                _pieceActions.Add(readScan);
+                readScan.HorizontalAlignment = HorizontalAlignment.Left;
+                readScan.Margin = new Thickness(0, 4, 0, 0);
+                info.Children.Add(readScan);
             }
 
             var remove = new Button { Content = "✕", Classes = { "flat" }, Foreground = Ui.Brush("Ink3"), VerticalAlignment = VerticalAlignment.Top };
@@ -332,7 +419,14 @@ internal sealed class InstructionWindow : Window
             row.Children.Add(remove);
             _pieces.Children.Add(row);
         }
+
+        if (scans.Notice is { } notice && pieces.Any(p => p.UnreadPages().Count > 0 || p.RecognizedPages().Count > 0))
+        {
+            _pieces.Children.Add(Ui.Text("Lecture des scans : " + notice, 12, brush: "Warn"));
+        }
     }
+
+    private static string Capitalize(string text) => text.Length == 0 ? text : char.ToUpperInvariant(text[0]) + text[1..];
 
     // ---- Actions -------------------------------------------------------------------------------------
 
@@ -407,7 +501,7 @@ internal sealed class InstructionWindow : Window
         }
 
         _busy = true;
-        foreach (var button in _actions)
+        foreach (var button in _actions.Concat(_pieceActions))
         {
             button.IsEnabled = false;
         }
@@ -424,7 +518,7 @@ internal sealed class InstructionWindow : Window
         finally
         {
             _busy = false;
-            foreach (var button in _actions)
+            foreach (var button in _actions.Concat(_pieceActions))
             {
                 button.IsEnabled = true;
             }
@@ -557,6 +651,11 @@ internal sealed class InstructionWindow : Window
             foreach (var source in sources)
             {
                 var title = Ui.Row(8, Ui.Text($"{source.FileName}, p. {source.Page}", 12, bold: true));
+                if (source.Recognized)
+                {
+                    title.Children.Add(Ui.Text("lue automatiquement (scan)", 12, brush: "Amber"));
+                }
+
                 if (pieces.FirstOrDefault(p => p.Id == source.PieceId) is { OriginalPath: not null } piece)
                 {
                     title.Children.Add(Ui.Secondary("Ouvrir la pièce", () => _ = OpenPieceAsync(piece, source.Page)));
