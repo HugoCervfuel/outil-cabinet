@@ -29,6 +29,22 @@ public static class PlatformServices
         return new UnsupportedActivityProbe();
     }
 
+    /// <summary>
+    /// Le lecteur de scans du système. Sous Windows, il est fourni par Cabinet.Platform.Windows, que seule la version
+    /// Windows de l'application embarque ; cette méthode n'en renvoie donc jamais.
+    /// </summary>
+    public static IScanReader CreateScanReader()
+    {
+        if (OperatingSystem.IsMacOS())
+        {
+            return new MacScanReader();
+        }
+
+        return OperatingSystem.IsWindows()
+            ? new UnavailableScanReader("La lecture des scans n'est pas disponible dans cette version de l'outil pour Windows.")
+            : new UnavailableScanReader("La lecture des scans n'est possible que sur Mac et Windows.");
+    }
+
     public static IKeyStore CreateKeyStore(string dataFolder, string service = ProductFolder)
     {
         if (OperatingSystem.IsMacOS())

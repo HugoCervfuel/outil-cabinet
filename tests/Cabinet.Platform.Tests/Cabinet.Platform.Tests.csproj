@@ -13,6 +13,7 @@
     <Using Include="Cabinet.Core" />
     <Using Include="Cabinet.Platform" />
     <Compile Include="..\Cabinet.Diagnostic.Core.Tests\NetworkGuard.cs" Link="NetworkGuard.cs" />
+    <None Include="..\fixtures\scans\*.pdf;..\fixtures\scans\*.png;..\fixtures\scans\*.jpg;..\fixtures\scans\*.tif" Link="scans\%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Cabinet.Platform\Cabinet.Platform.csproj" />
