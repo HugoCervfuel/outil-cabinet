@@ -30,6 +30,46 @@ public static partial class CitationCheck
         return issues.Count == 0 ? null : "Citations à vérifier : " + string.Join(" ; ", issues) + ".";
     }
 
+    /// <summary>
+    /// Un avertissement quand le texte cite des pages lues automatiquement sur un scan (la reconnaissance de
+    /// caractères peut se tromper), ou null.
+    /// </summary>
+    public static string? ScannedWarning(string text, IReadOnlyList<Piece> pieces)
+    {
+        var cited = new List<string>();
+        foreach (Match bracket in Bracket().Matches(text))
+        {
+            foreach (var part in bracket.Groups[1].Value.Split(';').Select(p => p.Trim()).Where(p => p.Length > 0))
+            {
+                var pageMatch = PageReference().Match(part);
+                if (!pageMatch.Success || Resolve(part[..pageMatch.Index].Trim().TrimEnd(',').Trim(), pieces) is not { } piece)
+                {
+                    continue;
+                }
+
+                var (first, last) = Range(pageMatch);
+                var recognized = piece.RecognizedPages();
+                var citation = $"[{part}]";
+                if (Enumerable.Range(first, Math.Max(1, last - first + 1)).Any(recognized.Contains) && !cited.Contains(citation))
+                {
+                    cited.Add(citation);
+                }
+            }
+        }
+
+        return cited.Count == 0
+            ? null
+            : "Passages cités lus automatiquement sur un scan : " + string.Join(" ; ", cited)
+                + ". La lecture automatique peut se tromper sur un chiffre, un nom ou une date : vérifiez sur l'original.";
+    }
+
+    private static (int First, int Last) Range(Match pageMatch)
+    {
+        var first = int.Parse(pageMatch.Groups[1].Value, CultureInfo.InvariantCulture);
+        var last = pageMatch.Groups[2].Success ? int.Parse(pageMatch.Groups[2].Value, CultureInfo.InvariantCulture) : first;
+        return (first, last);
+    }
+
     private static string? Problem(string part, IReadOnlyList<Piece> pieces, HashSet<(Guid PieceId, int Page)> transmitted)
     {
         var pageMatch = PageReference().Match(part);
@@ -52,8 +92,7 @@ public static partial class CitationCheck
             return null;
         }
 
-        var first = int.Parse(pageMatch.Groups[1].Value, CultureInfo.InvariantCulture);
-        var last = pageMatch.Groups[2].Success ? int.Parse(pageMatch.Groups[2].Value, CultureInfo.InvariantCulture) : first;
+        var (first, last) = Range(pageMatch);
         var count = piece.Pages.Count;
         if (last > count || first < 1)
         {
@@ -121,6 +160,8 @@ public static partial class DateCheck
 {
     public const string NotFound = "date non retrouvée dans la pièce";
 
+    public const string FromScan = "lue sur une page scannée";
+
     public static DatedEvent Verify(Piece piece, DatedEvent e)
     {
         if (Chronology.Parse(e.Date) is not { } date)
@@ -130,16 +171,18 @@ public static partial class DateCheck
 
         var cited = CitedPage().Match(e.Source) is { Success: true } m ? int.Parse(m.Groups[1].Value, CultureInfo.InvariantCulture) : (int?)null;
         var pages = piece.Pages.Where(p => Mentions(p.Text, date)).Select(p => p.Number).ToList();
+        var recognized = piece.RecognizedPages();
+        string? Scanned(params int[] found) => found.All(recognized.Contains) ? FromScan : null;
         if (cited is { } page && pages.Contains(page))
         {
-            return e with { Check = null };
+            return e with { Check = Scanned(page) };
         }
 
         return pages.Count switch
         {
             0 => e with { Check = NotFound },
-            1 => e with { Source = $"{piece.FileName}, p. {pages[0]}", Check = null },
-            _ when cited is null => e with { Check = null },
+            1 => e with { Source = $"{piece.FileName}, p. {pages[0]}", Check = Scanned(pages[0]) },
+            _ when cited is null => e with { Check = Scanned(pages.ToArray()) },
             _ => e with { Check = $"page non confirmée (date présente en {PageList.Describe(pages)})" },
         };
     }

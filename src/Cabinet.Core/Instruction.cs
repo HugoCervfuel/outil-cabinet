@@ -89,7 +89,7 @@ public sealed record InstructionResult(
     IReadOnlyList<ResultSource>? Sources = null);
 
 /// <summary>Un extrait de pièce réellement transmis à l'IA pour produire un résultat.</summary>
-public sealed record ResultSource(Guid PieceId, string FileName, int Page, string Text);
+public sealed record ResultSource(Guid PieceId, string FileName, int Page, string Text, bool Recognized = false);
 
 /// <summary>Le texte confié au modèle, les extraits réellement transmis et les pièces écartées faute de place.</summary>
 public sealed record PromptText(string Text, IReadOnlyList<Chunk> Extracts, IReadOnlyList<string> OmittedPieces, int PieceCount);
@@ -978,12 +978,22 @@ public sealed class InstructionDesk
         }
 
         warnings.AddRange(searchWarnings ?? Array.Empty<string>());
-        if (CitationCheck.Warning(text, Pieces(dossierId), prompt.Extracts) is { } citations)
+        var pieces = Pieces(dossierId);
+        if (CitationCheck.Warning(text, pieces, prompt.Extracts) is { } citations)
         {
             warnings.Add(citations);
         }
 
-        var sources = prompt.Extracts.Select(c => new ResultSource(c.PieceId, c.FileName, c.Page, c.Text)).ToList();
+        if (CitationCheck.ScannedWarning(text, pieces) is { } scanned)
+        {
+            warnings.Add(scanned);
+        }
+
+        var recognized = pieces.SelectMany(p => p.RecognizedPages().Select(page => (p.Id, page))).ToHashSet();
+        var sources = prompt.Extracts
+            .Select(c => new ResultSource(c.PieceId, c.FileName, c.Page, c.Text,
+                CitationCheck.PagesOf(c).Any(page => recognized.Contains((c.PieceId, page)))))
+            .ToList();
         var result = new InstructionResult(Guid.NewGuid(), dossierId, title, text, _clock(), Warnings: warnings, Sources: sources);
         lock (_gate)
         {

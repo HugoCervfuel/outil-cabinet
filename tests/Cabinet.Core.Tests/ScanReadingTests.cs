@@ -177,6 +177,80 @@ public class ScanReadingTests : IDisposable
         Assert.Null(desk.ReplacePages(_dossier.Id, Guid.NewGuid(), Pages(Constat)));
     }
 
+    // ---- Ce qui a été lu sur un scan reste signalé -------------------------------------------------------
+
+    private sealed class AnswerModel(string answer, string digest = """{"resume":"Constat.","evenements":[]}""") : ITextModel
+    {
+        public Task<string> GenerateAsync(string system, string user, bool json, CancellationToken cancellationToken)
+            => Task.FromResult(json ? digest : answer);
+    }
+
+    private const string ConstatPage = "Procès-verbal de constat dressé le 12 juin 2023 par Maître Hélène Roussel : infiltrations au plafond de la salle de bains.";
+
+    private const string Question = "Quand les infiltrations ont-elles été constatées ?";
+
+    private InstructionDesk DeskWith(ITextModel model)
+        => new(new EncryptedStore(_folder, new FixedKey()), () => new[] { _dossier }, model, () => DateTimeOffset.Now);
+
+    [Fact]
+    public async Task Answer_CitingARecognizedPage_IsFlagged()
+    {
+        var desk = DeskWith(new AnswerModel("Des infiltrations ont été constatées [Constat.pdf, p. 1] puis [Constat, page 1]."));
+        desk.AddPiece(_dossier.Id, "Constat.pdf", new[] { new PiecePage(1, ConstatPage, Recognized: true) });
+
+        var result = await desk.AskAsync(_dossier.Id, Question, CancellationToken.None);
+
+        Assert.Contains("Passages cités lus automatiquement sur un scan : [Constat.pdf, p. 1] ; [Constat, page 1]. "
+            + "La lecture automatique peut se tromper sur un chiffre, un nom ou une date : vérifiez sur l'original.", result.Warnings ?? Array.Empty<string>());
+    }
+
+    [Fact]
+    public async Task Answer_CitingAPageWithRealText_IsNotFlaggedAsScanned()
+    {
+        var desk = DeskWith(new AnswerModel("Des infiltrations ont été constatées [Constat.pdf, p. 1]."));
+        desk.AddPiece(_dossier.Id, "Constat.pdf", new[] { new PiecePage(1, ConstatPage) });
+
+        var result = await desk.AskAsync(_dossier.Id, Question, CancellationToken.None);
+
+        Assert.DoesNotContain(result.Warnings ?? Array.Empty<string>(), w => w.Contains("lus automatiquement", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Sources_KnowWhichPagesWereRecognized()
+    {
+        var desk = DeskWith(new AnswerModel("Réponse."));
+        desk.AddPiece(_dossier.Id, "Constat.pdf", new[] { new PiecePage(1, ConstatPage, Recognized: true) });
+
+        var result = await desk.AskAsync(_dossier.Id, Question, CancellationToken.None);
+
+        Assert.True(Assert.Single(result.Sources ?? Array.Empty<ResultSource>()).Recognized);
+    }
+
+    private const string ConstatDigest = """{"resume":"Constat.","evenements":[{"date":"2023-06-12","fait":"Constat des infiltrations","page":1}]}""";
+
+    [Fact]
+    public async Task Chronology_DateReadOnAScan_IsToBeChecked()
+    {
+        var desk = DeskWith(new AnswerModel("", ConstatDigest));
+        var piece = desk.AddPiece(_dossier.Id, "Constat.pdf", new[] { new PiecePage(1, ConstatPage, Recognized: true) });
+        await desk.DigestAsync(piece.Id, CancellationToken.None);
+
+        var e = Assert.Single(desk.Chronology(_dossier.Id));
+
+        Assert.Equal(("Constat.pdf, p. 1", DateCheck.FromScan), (e.Source, e.Check));
+        Assert.EndsWith("⚠ à vérifier : lue sur une page scannée", Chronology.ToText(new[] { e }));
+    }
+
+    [Fact]
+    public async Task Chronology_DateOnARealTextPage_IsNotFlaggedAsScan()
+    {
+        var desk = DeskWith(new AnswerModel("", ConstatDigest));
+        var piece = desk.AddPiece(_dossier.Id, "Constat.pdf", new[] { new PiecePage(1, ConstatPage) });
+        await desk.DigestAsync(piece.Id, CancellationToken.None);
+
+        Assert.Null(Assert.Single(desk.Chronology(_dossier.Id)).Check);
+    }
+
     private sealed record OldPage(int Number, string Text);
 
     [Fact]
