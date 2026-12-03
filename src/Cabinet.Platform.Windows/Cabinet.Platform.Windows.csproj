@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!--
+    Lecture des scans sous Windows (Windows.Media.Ocr, Windows.Data.Pdf), embarquée seulement dans la version Windows.
+    L'application garde la cible net10.0 : viser net10.0-windows10.x lui ferait tirer, par MsgReader → Maui.Graphics,
+    tout le Windows App SDK. On référence donc directement la projection WinRT du SDK Windows (paquet de ciblage
+    téléchargé, non référençable comme paquet ordinaire), seule nécessaire ici.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Cabinet.Platform</RootNamespace>
+    <WindowsSdkProjection>$(NuGetPackageRoot)microsoft.windows.sdk.net.ref/10.0.19041.57/lib/net8.0/</WindowsSdkProjection>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageDownload Include="Microsoft.Windows.SDK.NET.Ref" Version="[10.0.19041.57]" />
+    <Reference Include="Microsoft.Windows.SDK.NET" HintPath="$(WindowsSdkProjection)Microsoft.Windows.SDK.NET.dll" />
+    <Reference Include="WinRT.Runtime" HintPath="$(WindowsSdkProjection)WinRT.Runtime.dll" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Cabinet.Platform\Cabinet.Platform.csproj" />
+  </ItemGroup>
+</Project>

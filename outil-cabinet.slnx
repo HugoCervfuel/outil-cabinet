@@ -9,6 +9,7 @@
     <Project Path="src/Cabinet.Documents/Cabinet.Documents.csproj" />
     <Project Path="src/Cabinet.Mail/Cabinet.Mail.csproj" />
     <Project Path="src/Cabinet.MailSync/Cabinet.MailSync.csproj" />
+    <Project Path="src/Cabinet.Platform.Windows/Cabinet.Platform.Windows.csproj" />
     <Project Path="src/Cabinet.Platform/Cabinet.Platform.csproj" />
   </Folder>
   <Folder Name="/tests/">
@@ -20,5 +21,6 @@
     <Project Path="tests/Cabinet.Mail.Tests/Cabinet.Mail.Tests.csproj" />
     <Project Path="tests/Cabinet.MailSync.Tests/Cabinet.MailSync.Tests.csproj" />
     <Project Path="tests/Cabinet.Platform.Tests/Cabinet.Platform.Tests.csproj" />
+    <Project Path="tests/Cabinet.Platform.Windows.Tests/Cabinet.Platform.Windows.Tests.csproj" />
   </Folder>
 </Solution>

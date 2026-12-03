@@ -30,8 +30,8 @@ public static class PlatformServices
     }
 
     /// <summary>
-    /// Le lecteur de scans du système. Sous Windows, il est fourni par Cabinet.Platform.Windows, que seule la version
-    /// Windows de l'application embarque ; cette méthode n'en renvoie donc jamais.
+    /// Le lecteur de scans du système. Sous Windows 10 (2004) ou plus récent, il est fourni par Cabinet.Platform.Windows,
+    /// que seule la version Windows de l'application embarque ; cette méthode n'en renvoie donc jamais.
     /// </summary>
     public static IScanReader CreateScanReader()
     {
@@ -41,7 +41,7 @@ public static class PlatformServices
         }
 
         return OperatingSystem.IsWindows()
-            ? new UnavailableScanReader("La lecture des scans n'est pas disponible dans cette version de l'outil pour Windows.")
+            ? new UnavailableScanReader("La lecture des scans demande Windows 10 (version 2004) ou une version plus récente.")
             : new UnavailableScanReader("La lecture des scans n'est possible que sur Mac et Windows.");
     }
 

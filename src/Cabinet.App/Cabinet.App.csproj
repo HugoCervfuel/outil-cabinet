@@ -10,6 +10,8 @@
     <ApplicationManifest>app.manifest</ApplicationManifest>
     <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
     <SatelliteResourceLanguages>fr</SatelliteResourceLanguages>
+    <!-- Pas de documentation XML des bibliothèques à côté de l'exécutable (celle du SDK Windows pèse 14 Mo). -->
+    <AllowedReferenceRelatedFileExtensions>.pdb</AllowedReferenceRelatedFileExtensions>
   </PropertyGroup>
   <ItemGroup>
     <AvaloniaResource Include="Assets\**" />
@@ -26,5 +28,13 @@
     <ProjectReference Include="..\Cabinet.MailSync\Cabinet.MailSync.csproj" />
     <ProjectReference Include="..\Cabinet.Ai\Cabinet.Ai.csproj" />
     <ProjectReference Include="..\Cabinet.Documents\Cabinet.Documents.csproj" />
+  </ItemGroup>
+  <!-- Lecture des scans sous Windows : embarquée sauf dans les versions Mac (inutile là-bas, 25 Mo). -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' Or $(RuntimeIdentifier.StartsWith('win'))">
+    <DefineConstants>$(DefineConstants);WINDOWS_OCR</DefineConstants>
+    <IncludeWindowsOcr>true</IncludeWindowsOcr>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IncludeWindowsOcr)' == 'true'">
+    <ProjectReference Include="..\Cabinet.Platform.Windows\Cabinet.Platform.Windows.csproj" />
   </ItemGroup>
 </Project>

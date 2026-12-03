@@ -35,6 +35,20 @@ internal sealed class AppServices : IDisposable
 
     public bool Demo { get; }
 
+    /// <summary>La lecture des scans par le moteur du système (Vision sur Mac, Windows.Media.Ocr sous Windows).</summary>
+    public IScanReader Scans { get; } = CreateScanReader();
+
+    internal static IScanReader CreateScanReader()
+    {
+#if WINDOWS_OCR
+        if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
+        {
+            return WindowsScanReader.Create();
+        }
+#endif
+        return PlatformServices.CreateScanReader();
+    }
+
     public static string ModelFor(Settings settings)
         => string.IsNullOrWhiteSpace(settings.AiModel)
             ? OllamaClient.RecommendedModel(GC.GetGCMemoryInfo().TotalAvailableMemoryBytes, OllamaClient.IsAppleSilicon)
