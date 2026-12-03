@@ -6,7 +6,8 @@ using System.Text.RegularExpressions;
 namespace Cabinet.Core;
 
 /// <summary>Une page de texte d'une pièce (pour un document Word : une section de longueur comparable).</summary>
-public sealed record PiecePage(int Number, string Text);
+/// <param name="Recognized">Texte lu automatiquement sur l'image d'un scan (reconnaissance de caractères) : il peut contenir des erreurs.</param>
+public sealed record PiecePage(int Number, string Text, bool Recognized = false);
 
 /// <summary>Une pièce du dossier, déposée par l'avocat. Son texte reste chiffré sur le poste.</summary>
 /// <param name="OriginalPath">Le fichier d'origine sur le disque, pour l'ouvrir depuis l'outil (il n'est jamais modifié).</param>
@@ -26,7 +27,13 @@ public sealed record Piece(
 
     /// <summary>Les pages sans texte lisible : en général des pages scannées, que l'outil ne sait pas lire.</summary>
     public IReadOnlyList<int> UnreadPages()
-        => Pages.Where(p => p.Text.Count(c => !char.IsWhiteSpace(c)) < MinReadableCharacters).Select(p => p.Number).ToList();
+        => Pages.Where(p => VisibleCharacters(p.Text) < MinReadableCharacters).Select(p => p.Number).ToList();
+
+    /// <summary>Les pages dont le texte a été lu automatiquement sur l'image d'un scan.</summary>
+    public IReadOnlyList<int> RecognizedPages() => Pages.Where(p => p.Recognized).Select(p => p.Number).ToList();
+
+    /// <summary>Le nombre de caractères visibles (hors espaces et retours à la ligne).</summary>
+    public static int VisibleCharacters(string text) => text.Count(c => !char.IsWhiteSpace(c));
 }
 
 /// <summary>Écrit une liste de pages comme on la dirait : « page 3 », « pages 4 à 7 », « pages 2 et 4 à 5 ».</summary>
@@ -701,9 +708,7 @@ public sealed class InstructionDesk
 
     public Piece AddPiece(Guid dossierId, string fileName, IReadOnlyList<PiecePage> pages, string? originalPath = null)
     {
-        var characters = pages.Sum(p => p.Text.Count(c => !char.IsWhiteSpace(c)));
-        var looksScanned = characters < 20 * Math.Max(1, pages.Count);
-        var piece = new Piece(Guid.NewGuid(), dossierId, fileName, _clock(), pages, looksScanned, originalPath, HashOf(originalPath));
+        var piece = new Piece(Guid.NewGuid(), dossierId, fileName, _clock(), pages, LooksScanned(pages), originalPath, HashOf(originalPath));
         lock (_gate)
         {
             var pieces = LoadPieces(dossierId);
@@ -713,6 +718,38 @@ public sealed class InstructionDesk
 
         return piece;
     }
+
+    /// <summary>
+    /// Remplace les pages d'une pièce (après la lecture de ses scans) et oublie son résumé, pour que l'IA la relise.
+    /// Null si la pièce n'existe plus.
+    /// </summary>
+    public Piece? ReplacePages(Guid dossierId, Guid pieceId, IReadOnlyList<PiecePage> pages)
+    {
+        lock (_gate)
+        {
+            var pieces = LoadPieces(dossierId);
+            var index = pieces.FindIndex(p => p.Id == pieceId);
+            if (index < 0)
+            {
+                return null;
+            }
+
+            var piece = pieces[index] with { Pages = pages, LooksScanned = LooksScanned(pages) };
+            pieces[index] = piece;
+            _store.Save(PiecesName(dossierId), pieces);
+            var digests = LoadDigests(dossierId);
+            if (digests.RemoveAll(d => d.PieceId == pieceId) > 0)
+            {
+                _store.Save(DigestsName(dossierId), digests);
+            }
+
+            return piece;
+        }
+    }
+
+    /// <summary>Une pièce presque sans texte : un scan que l'outil n'a pas pu lire.</summary>
+    private static bool LooksScanned(IReadOnlyList<PiecePage> pages)
+        => pages.Sum(p => Piece.VisibleCharacters(p.Text)) < Piece.MinReadableCharacters * Math.Max(1, pages.Count);
 
     /// <summary>
     /// La pièce de ce dossier qui a déjà le même contenu : même texte, à la mise en forme près (un même e-mail

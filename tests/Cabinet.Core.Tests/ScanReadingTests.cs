@@ -1,0 +1,191 @@
+namespace Cabinet.Core.Tests;
+
+/// <summary>Lecture des scans : seules les pages à lire sont lues, le texte lu est marqué, un échec n'arrête rien.</summary>
+public class ScanReadingTests : IDisposable
+{
+    private sealed class FixedKey : IKeyStore
+    {
+        public byte[] GetOrCreateKey() => Enumerable.Repeat((byte)7, 32).ToArray();
+    }
+
+    /// <summary>Un moteur simulé : un texte (ou une erreur) par numéro de page.</summary>
+    private sealed class FakeScanReader(Dictionary<int, Func<string>> pages) : IScanReader
+    {
+        public List<int> Calls { get; } = new();
+
+        public bool CanRead => true;
+
+        public string? Notice => null;
+
+        public Task<string> ReadPageAsync(string path, int pageNumber, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            Calls.Add(pageNumber);
+            return Task.FromResult(pages.TryGetValue(pageNumber, out var read) ? read() : "");
+        }
+    }
+
+    private sealed class SynchronousProgress(List<string> messages) : IProgress<string>
+    {
+        public void Report(string value) => messages.Add(value);
+    }
+
+    private sealed class DigestModel : ITextModel
+    {
+        public Task<string> GenerateAsync(string system, string user, bool json, CancellationToken cancellationToken)
+            => Task.FromResult(json ? """{"resume":"Constat des infiltrations.","evenements":[]}""" : "Réponse.");
+    }
+
+    private const string Constat = "Constat dressé le 12 juin 2023";
+
+    private readonly string _folder = Path.Combine(Path.GetTempPath(), "cabinet-scans-" + Guid.NewGuid().ToString("N"));
+    private readonly Dossier _dossier = Dossier.Create("LEROY c/ Durand", new[] { "leroy" }, null);
+
+    public void Dispose()
+    {
+        if (Directory.Exists(_folder))
+        {
+            Directory.Delete(_folder, recursive: true);
+        }
+    }
+
+    private static IReadOnlyList<PiecePage> Pages(params string[] texts) => texts.Select((t, i) => new PiecePage(i + 1, t)).ToList();
+
+    private static Task<IReadOnlyList<PiecePage>> Recognize(IReadOnlyList<PiecePage> pages, IReadOnlyList<int> toRead, IScanReader reader,
+        IProgress<string>? progress = null, CancellationToken cancellationToken = default)
+        => ScanReading.RecognizeAsync("/dossier/Constat.pdf", "Constat.pdf", pages, toRead, reader, progress, cancellationToken);
+
+    [Fact]
+    public async Task OnlyRequestedPagesAreRead()
+    {
+        var reader = new FakeScanReader(new() { [1] = () => Constat, [2] = () => Constat });
+        await Recognize(Pages("Page de garde avec assez de texte pour être lue.", ""), new[] { 2 }, reader);
+        Assert.Equal(new[] { 2 }, reader.Calls);
+    }
+
+    [Fact]
+    public async Task RecognizedText_ReplacesThePageAndIsFlagged()
+    {
+        var first = "Page de garde avec assez de texte pour être lue.";
+        var pages = await Recognize(Pages(first, ""), new[] { 2 }, new FakeScanReader(new() { [2] = () => "  " + Constat + "\n" }));
+
+        Assert.Equal(new PiecePage(1, first), pages[0]);
+        Assert.Equal(Constat, pages[1].Text);
+        Assert.True(pages[1].Recognized);
+        Assert.Equal(2, pages[1].Number);
+    }
+
+    [Fact]
+    public async Task TooLittleText_KeepsThePageUnread()
+    {
+        var pages = await Recognize(Pages(""), new[] { 1 }, new FakeScanReader(new() { [1] = () => "ab" }));
+        Assert.Equal(new PiecePage(1, ""), pages[0]);
+    }
+
+    [Fact]
+    public async Task ShorterThanExistingText_KeepsTheOriginal()
+    {
+        var existing = new string('a', 60);
+        var pages = await Recognize(Pages(existing), new[] { 1 }, new FakeScanReader(new() { [1] = () => new string('b', 70) }));
+        Assert.Equal(new PiecePage(1, existing), pages[0]);
+    }
+
+    [Fact]
+    public async Task MuchLongerThanAScannerMention_ReplacesIt()
+    {
+        var pages = await Recognize(Pages("Numérisé avec ScanApp"), new[] { 1 },
+            new FakeScanReader(new() { [1] = () => Constat + " par Maître Hélène Roussel, commissaire de justice. Numérisé avec ScanApp" }));
+        Assert.True(pages[0].Recognized);
+        Assert.Contains("Roussel", pages[0].Text);
+    }
+
+    [Fact]
+    public async Task AFailingPage_DoesNotStopTheOthers()
+    {
+        var reader = new FakeScanReader(new() { [1] = () => throw new InvalidOperationException("moteur"), [2] = () => Constat });
+        var pages = await Recognize(Pages("", ""), new[] { 1, 2 }, reader);
+
+        Assert.Equal(new PiecePage(1, ""), pages[0]);
+        Assert.True(pages[1].Recognized);
+    }
+
+    [Fact]
+    public async Task Cancellation_IsPropagated()
+    {
+        using var cancelled = new CancellationTokenSource();
+        cancelled.Cancel();
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(
+            () => Recognize(Pages(""), new[] { 1 }, new FakeScanReader(new() { [1] = () => Constat }), cancellationToken: cancelled.Token));
+    }
+
+    [Fact]
+    public async Task Progress_NamesThePieceAndCountsPages()
+    {
+        var messages = new List<string>();
+        await Recognize(Pages("", "", ""), new[] { 1, 3 }, new FakeScanReader(new()), new SynchronousProgress(messages));
+        Assert.Equal(new[] { "Lecture du scan « Constat.pdf » : page 1 sur 2…", "Lecture du scan « Constat.pdf » : page 2 sur 2…" }, messages);
+    }
+
+    [Fact]
+    public void RecognizedPages_AreListed()
+    {
+        var piece = new Piece(Guid.NewGuid(), _dossier.Id, "Constat.pdf", DateTimeOffset.Now,
+            new[] { new PiecePage(1, "Texte", false), new PiecePage(2, Constat, true), new PiecePage(3, Constat, true) }, false);
+        Assert.Equal(new[] { 2, 3 }, piece.RecognizedPages());
+    }
+
+    [Fact]
+    public void VisibleCharacters_IgnoresSpaces()
+        => Assert.Equal(6, Piece.VisibleCharacters(" ab\n c d\tef "));
+
+    [Fact]
+    public async Task ReplacePages_UpdatesThePieceAndForgetsTheDigest()
+    {
+        var desk = new InstructionDesk(new EncryptedStore(_folder, new FixedKey()), () => new[] { _dossier }, new DigestModel(), () => DateTimeOffset.Now);
+        var other = desk.AddPiece(_dossier.Id, "Courrier.pdf", Pages("Courrier de contestation de la facture du 15 juin."));
+        await desk.DigestAsync(other.Id, CancellationToken.None);
+        var scan = desk.AddPiece(_dossier.Id, "Constat.pdf", Pages(""));
+        Assert.True(scan.LooksScanned);
+
+        var replaced = desk.ReplacePages(_dossier.Id, scan.Id, new[] { new PiecePage(1, Constat, true) });
+
+        Assert.NotNull(replaced);
+        Assert.False(replaced.LooksScanned);
+        var stored = desk.Pieces(_dossier.Id).Single(p => p.Id == scan.Id);
+        Assert.True(stored.Pages[0].Recognized);
+        Assert.True(desk.NeedsDigest(stored));
+        Assert.NotNull(desk.Digest(_dossier.Id, other.Id));
+    }
+
+    [Fact]
+    public async Task ReplacePages_ForgetsTheOldDigestOfThatPiece()
+    {
+        var desk = new InstructionDesk(new EncryptedStore(_folder, new FixedKey()), () => new[] { _dossier }, new DigestModel(), () => DateTimeOffset.Now);
+        var piece = desk.AddPiece(_dossier.Id, "Constat.pdf", Pages("Première lecture du constat, partielle mais lisible."));
+        await desk.DigestAsync(piece.Id, CancellationToken.None);
+        Assert.NotNull(desk.Digest(_dossier.Id, piece.Id));
+
+        desk.ReplacePages(_dossier.Id, piece.Id, new[] { new PiecePage(1, Constat + " par Maître Roussel.", true) });
+
+        Assert.Null(desk.Digest(_dossier.Id, piece.Id));
+    }
+
+    [Fact]
+    public void ReplacePages_UnknownPiece_ReturnsNull()
+    {
+        var desk = new InstructionDesk(new EncryptedStore(_folder, new FixedKey()), () => new[] { _dossier }, new DigestModel(), () => DateTimeOffset.Now);
+        Assert.Null(desk.ReplacePages(_dossier.Id, Guid.NewGuid(), Pages(Constat)));
+    }
+
+    private sealed record OldPage(int Number, string Text);
+
+    [Fact]
+    public void OldPagesWithoutTheFlag_StillLoad()
+    {
+        var store = new EncryptedStore(_folder, new FixedKey());
+        store.Save("pages", new List<OldPage> { new(1, Constat) });
+        var page = Assert.Single(store.Load<List<PiecePage>>("pages")!);
+        Assert.Equal(Constat, page.Text);
+        Assert.False(page.Recognized);
+    }
+}
