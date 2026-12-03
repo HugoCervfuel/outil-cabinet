@@ -21,6 +21,16 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
+      # Comme sur un Windows français : la reconnaissance de caractères en français (absente de la machine de test).
+      - name: Reconnaissance de caractères en français
+        shell: pwsh
+        run: |
+          $name = 'Language.OCR~~~fr-FR~0.0.1.0'
+          if ((Get-WindowsCapability -Online -Name $name).State -ne 'Installed') { Add-WindowsCapability -Online -Name $name | Out-Null }
+          $state = (Get-WindowsCapability -Online -Name $name).State
+          Write-Host "Reconnaissance en français : $state"
+          if ($state -ne 'Installed') { Write-Error "Installation impossible."; exit 1 }
+
       - name: Tests (tous les projets)
         run: dotnet test outil-cabinet.slnx -c Release
 
@@ -46,6 +56,7 @@ jobs:
           if (Test-Path scan-lu.txt) { Get-Content scan-lu.txt }
           if ($p.ExitCode -ne 0) { Write-Error "Lecture du scan impossible (code $($p.ExitCode))."; exit 1 }
           if (-not (Select-String -Path scan-lu.txt -Pattern 'Roussel' -Quiet)) { Write-Error "Le texte attendu n'a pas été lu."; exit 1 }
+          if (Select-String -Path scan-lu.txt -SimpleMatch 'reconnaissance du fran' -Quiet) { Write-Error "Le français n'a pas été utilisé."; exit 1 }
 
       - uses: actions/upload-artifact@v4
         with:

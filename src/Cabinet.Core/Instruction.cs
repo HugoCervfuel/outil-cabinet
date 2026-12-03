@@ -774,6 +774,13 @@ public sealed class InstructionDesk
         return text.Count(c => !char.IsWhiteSpace(c)) < 50 ? null : text;
     }
 
+    /// <summary>
+    /// Vrai si le fichier est bien celui qui a été ajouté : même empreinte, ou, pour une pièce ajoutée sans empreinte,
+    /// même nombre de pages. Évite de relire un autre document enregistré depuis sous le même nom (« Scan.pdf »).
+    /// </summary>
+    public static bool IsSameOriginal(Piece piece, string path, int pagesInFile)
+        => piece.FileHash is { } hash ? HashOf(path) == hash : pagesInFile == piece.Pages.Count;
+
     private static string? HashOf(string? path)
     {
         if (string.IsNullOrEmpty(path))

@@ -25,25 +25,30 @@ public static class ScanReading
     /// Lit les pages demandées et renvoie toutes les pages de la pièce. Le texte lu remplace celui de la page s'il est
     /// lisible et nettement plus long (une page scannée porte parfois une courte mention ajoutée par l'application de
     /// numérisation) ; il est alors marqué « lu automatiquement ». Une page que le moteur n'arrive pas à lire reste
-    /// telle quelle, sans arrêter les autres.
+    /// telle quelle, sans arrêter les autres. Si la lecture est interrompue (fenêtre fermée), les pages déjà lues sont
+    /// gardées et les autres restent non lues : la pièce peut être ajoutée, puis relue plus tard.
     /// </summary>
     public static async Task<IReadOnlyList<PiecePage>> RecognizeAsync(string path, string fileName, IReadOnlyList<PiecePage> pages,
         IReadOnlyList<int> toRead, IScanReader reader, IProgress<string>? progress, CancellationToken cancellationToken)
     {
         var result = pages.ToList();
         var wanted = toRead.Distinct().Where(n => result.Any(p => p.Number == n)).Order().ToList();
-        for (var i = 0; i < wanted.Count; i++)
+        for (var i = 0; i < wanted.Count && !cancellationToken.IsCancellationRequested; i++)
         {
-            cancellationToken.ThrowIfCancellationRequested();
             progress?.Report($"Lecture du scan « {fileName} » : page {i + 1} sur {wanted.Count}…");
             string text;
             try
             {
                 text = (await reader.ReadPageAsync(path, wanted[i], cancellationToken)).Trim();
             }
-            catch (Exception ex) when (ex is not OperationCanceledException)
+            catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
             {
+                // Une page que le moteur n'arrive pas à lire (ou qu'il abandonne de lui-même) : on passe à la suivante.
                 continue;
+            }
+            catch (OperationCanceledException)
+            {
+                break;
             }
 
             var index = result.FindIndex(p => p.Number == wanted[i]);

@@ -43,7 +43,7 @@ internal sealed class AppServices : IDisposable
     /// </summary>
     public IScanReader Scans { get; }
 
-    internal static IScanReader CreateScanReader()
+    internal static IScanReader CreateScanReader() => PlatformServices.Guarded(() =>
     {
 #if WINDOWS_OCR
         if (OperatingSystem.IsWindowsVersionAtLeast(10, 0, 19041))
@@ -52,7 +52,7 @@ internal sealed class AppServices : IDisposable
         }
 #endif
         return PlatformServices.CreateScanReader();
-    }
+    });
 
     public static string ModelFor(Settings settings)
         => string.IsNullOrWhiteSpace(settings.AiModel)

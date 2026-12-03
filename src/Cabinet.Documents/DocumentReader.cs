@@ -59,6 +59,13 @@ public static class DocumentReader
         };
     }
 
+    /// <summary>Vrai pour les fichiers qui peuvent contenir des pages scannées : PDF et photos.</summary>
+    public static bool MayHoldScans(string fileName)
+    {
+        var extension = Path.GetExtension(fileName).ToLowerInvariant();
+        return extension == ".pdf" || ImageExtensions.Contains(extension);
+    }
+
     /// <summary>
     /// Les pages à faire lire par le moteur de reconnaissance de caractères : pour une photo, toutes ; pour un PDF, les
     /// pages sans texte et celles presque couvertes par une image avec peu de texte ; jamais une page déjà lue ainsi.

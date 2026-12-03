@@ -45,6 +45,22 @@ public static class PlatformServices
             : new UnavailableScanReader("La lecture des scans n'est possible que sur Mac et Windows.");
     }
 
+    /// <summary>
+    /// Le lecteur de scans, ou un lecteur indisponible s'il ne peut pas démarrer : une fonction secondaire ne doit
+    /// jamais empêcher l'application de s'ouvrir.
+    /// </summary>
+    public static IScanReader Guarded(Func<IScanReader> create)
+    {
+        try
+        {
+            return create();
+        }
+        catch (Exception)
+        {
+            return new UnavailableScanReader("La lecture des scans n'a pas pu démarrer sur ce poste : les pages scannées restent signalées comme non lues.");
+        }
+    }
+
     public static IKeyStore CreateKeyStore(string dataFolder, string service = ProductFolder)
     {
         if (OperatingSystem.IsMacOS())

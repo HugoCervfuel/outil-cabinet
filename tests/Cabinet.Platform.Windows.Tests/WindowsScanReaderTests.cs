@@ -20,7 +20,7 @@ public class WindowsScanReaderTests
 
     private static void AssertConstat(string text)
     {
-        foreach (var word in new[] { "constat", "roussel", "commissaire", "infiltrations", "2023", "baignoire" })
+        foreach (var word in new[] { "proces-verbal", "constat", "roussel", "commissaire", "infiltrations", "2023", "baignoire" })
         {
             Assert.True(text.Contains(word, StringComparison.Ordinal), $"« {word} » absent du texte lu :\n{text}");
         }
@@ -93,7 +93,7 @@ public class WindowsScanReaderTests
 
         var text = await ReadAsync("pages.tif", 2);
         Assert.Contains("seconde", text);
-        Assert.Contains("abandonn", text);
+        Assert.Contains("abandonne", text);
     }
 
     [Theory]

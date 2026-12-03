@@ -219,6 +219,17 @@ public class DocumentReaderTests : IDisposable
     public void Images_AreSupportedExtensions()
         => Assert.Superset(new HashSet<string> { ".jpg", ".jpeg", ".png", ".tif", ".tiff" }, DocumentReader.SupportedExtensions.ToHashSet());
 
+    [Theory]
+    [InlineData("Constat.pdf", true)]
+    [InlineData("Photo.JPG", true)]
+    [InlineData("fax.tiff", true)]
+    [InlineData("scan.png", true)]
+    [InlineData("Message du client.eml", false)]
+    [InlineData("Conclusions.docx", false)]
+    [InlineData("notes.txt", false)]
+    public void MayHoldScans_OnlyPdfAndImages(string fileName, bool expected)
+        => Assert.Equal(expected, DocumentReader.MayHoldScans(fileName));
+
     [Fact]
     public void LongWordDocument_IsSplitIntoSections()
     {

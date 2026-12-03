@@ -42,15 +42,28 @@ public static partial class CitationCheck
             foreach (var part in bracket.Groups[1].Value.Split(';').Select(p => p.Trim()).Where(p => p.Length > 0))
             {
                 var pageMatch = PageReference().Match(part);
-                if (!pageMatch.Success || Resolve(part[..pageMatch.Index].Trim().TrimEnd(',').Trim(), pieces) is not { } piece)
+                var name = (pageMatch.Success ? part[..pageMatch.Index] : part).Trim().TrimEnd(',').Trim();
+                if (Resolve(name, pieces) is not { } piece || piece.RecognizedPages() is not { Count: > 0 } recognized)
                 {
                     continue;
                 }
 
-                var (first, last) = Range(pageMatch);
-                var recognized = piece.RecognizedPages();
-                var citation = $"[{part}]";
-                if (Enumerable.Range(first, Math.Max(1, last - first + 1)).Any(recognized.Contains) && !cited.Contains(citation))
+                string? citation = null;
+                if (!pageMatch.Success)
+                {
+                    // Une pièce citée sans page (synthèse, premier jet) : le passage a peut-être été lu sur le scan.
+                    citation = $"[{part}] (pièce scannée, page non précisée)";
+                }
+                else
+                {
+                    var (first, last) = Range(pageMatch);
+                    if (Enumerable.Range(first, Math.Max(1, last - first + 1)).Any(recognized.Contains))
+                    {
+                        citation = $"[{part}]";
+                    }
+                }
+
+                if (citation is not null && !cited.Contains(citation))
                 {
                     cited.Add(citation);
                 }

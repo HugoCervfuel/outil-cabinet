@@ -141,4 +141,21 @@ public class ScanReaderTests
 
         await Assert.ThrowsAsync<FileNotFoundException>(() => PlatformServices.CreateScanReader().ReadPageAsync(Fixture("absent.pdf"), 1, CancellationToken.None));
     }
+
+    [Fact]
+    public void ReaderThatFailsToStart_BecomesUnavailable_InsteadOfStoppingTheApp()
+    {
+        var reader = PlatformServices.Guarded(() => throw new InvalidCastException("interface absente"));
+
+        Assert.False(reader.CanRead);
+        Assert.Equal("La lecture des scans n'a pas pu démarrer sur ce poste : les pages scannées restent signalées comme non lues.", reader.Notice);
+    }
+
+    [Fact]
+    public void ReaderThatStarts_IsKept()
+    {
+        var unavailable = new UnavailableScanReader("indisponible");
+
+        Assert.Same(unavailable, PlatformServices.Guarded(() => unavailable));
+    }
 }

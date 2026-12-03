@@ -110,12 +110,40 @@ public class ScanReadingTests : IDisposable
     }
 
     [Fact]
-    public async Task Cancellation_IsPropagated()
+    public async Task Cancellation_BeforeAnyRead_KeepsThePagesUnchanged()
     {
         using var cancelled = new CancellationTokenSource();
         cancelled.Cancel();
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(
-            () => Recognize(Pages(""), new[] { 1 }, new FakeScanReader(new() { [1] = () => Constat }), cancellationToken: cancelled.Token));
+        var reader = new FakeScanReader(new() { [1] = () => Constat });
+
+        var pages = await Recognize(Pages(""), new[] { 1 }, reader, cancellationToken: cancelled.Token);
+
+        Assert.Equal(new PiecePage(1, ""), Assert.Single(pages));
+        Assert.Empty(reader.Calls);
+    }
+
+    [Fact]
+    public async Task Cancellation_DuringTheRead_KeepsThePagesAlreadyRead()
+    {
+        using var closing = new CancellationTokenSource();
+        var reader = new FakeScanReader(new() { [1] = () => { closing.Cancel(); return Constat; }, [2] = () => Constat });
+
+        var pages = await Recognize(Pages("", ""), new[] { 1, 2 }, reader, cancellationToken: closing.Token);
+
+        Assert.True(pages[0].Recognized);
+        Assert.Equal(new PiecePage(2, ""), pages[1]);
+        Assert.Equal(new[] { 1 }, reader.Calls);
+    }
+
+    [Fact]
+    public async Task AnEngineCancellation_WithoutClosing_OnlySkipsThatPage()
+    {
+        var reader = new FakeScanReader(new() { [1] = () => throw new TaskCanceledException("moteur"), [2] = () => Constat });
+
+        var pages = await Recognize(Pages("", ""), new[] { 1, 2 }, reader);
+
+        Assert.Equal(new PiecePage(1, ""), pages[0]);
+        Assert.True(pages[1].Recognized);
     }
 
     [Fact]
@@ -202,6 +230,71 @@ public class ScanReadingTests : IDisposable
 
         Assert.Contains("Passages cités lus automatiquement sur un scan : [Constat.pdf, p. 1] ; [Constat, page 1]. "
             + "La lecture automatique peut se tromper sur un chiffre, un nom ou une date : vérifiez sur l'original.", result.Warnings ?? Array.Empty<string>());
+    }
+
+    [Fact]
+    public async Task Summary_CitingAScannedPieceWithoutPage_IsFlagged()
+    {
+        var desk = DeskWith(new AnswerModel("Le constat relève des infiltrations le 12 juin 2023 [Constat.pdf]."));
+        desk.AddPiece(_dossier.Id, "Constat.pdf", new[] { new PiecePage(1, ConstatPage, Recognized: true) });
+
+        var result = await desk.SummarizeAsync(_dossier.Id, CancellationToken.None);
+
+        Assert.Contains("Passages cités lus automatiquement sur un scan : [Constat.pdf] (pièce scannée, page non précisée). "
+            + "La lecture automatique peut se tromper sur un chiffre, un nom ou une date : vérifiez sur l'original.", result.Warnings ?? Array.Empty<string>());
+    }
+
+    [Fact]
+    public async Task Summary_CitingAPieceWithoutScanWithoutPage_IsNotFlaggedAsScanned()
+    {
+        var desk = DeskWith(new AnswerModel("Le constat relève des infiltrations le 12 juin 2023 [Constat.pdf]."));
+        desk.AddPiece(_dossier.Id, "Constat.pdf", new[] { new PiecePage(1, ConstatPage) });
+
+        var result = await desk.SummarizeAsync(_dossier.Id, CancellationToken.None);
+
+        Assert.DoesNotContain(result.Warnings ?? Array.Empty<string>(), w => w.Contains("lus automatiquement", StringComparison.Ordinal));
+    }
+
+    // ---- « Lire le scan » ne lit que le fichier d'origine ------------------------------------------------
+
+    private string WriteFile(string name, string content)
+    {
+        Directory.CreateDirectory(_folder);
+        var path = Path.Combine(_folder, name);
+        File.WriteAllText(path, content);
+        return path;
+    }
+
+    [Fact]
+    public void SameOriginal_UnchangedFile_IsRecognized()
+    {
+        var desk = DeskWith(new DigestModel());
+        var path = WriteFile("Scan.pdf", "contenu du scan d'origine");
+        var piece = desk.AddPiece(_dossier.Id, "Scan.pdf", Pages(""), path);
+
+        Assert.True(InstructionDesk.IsSameOriginal(piece, path, pagesInFile: 1));
+    }
+
+    [Fact]
+    public void SameOriginal_AnotherDocumentSavedUnderTheSameName_IsRefused()
+    {
+        var desk = DeskWith(new DigestModel());
+        var path = WriteFile("Scan.pdf", "contenu du scan d'origine");
+        var piece = desk.AddPiece(_dossier.Id, "Scan.pdf", Pages(""), path);
+        File.WriteAllText(path, "un autre document numérisé plus tard sous le même nom");
+
+        Assert.False(InstructionDesk.IsSameOriginal(piece, path, pagesInFile: 1));
+    }
+
+    [Fact]
+    public void SameOriginal_WithoutFingerprint_ComparesThePageCount()
+    {
+        var desk = DeskWith(new DigestModel());
+        var piece = desk.AddPiece(_dossier.Id, "Scan.pdf", Pages("", ""));
+        var path = WriteFile("Scan.pdf", "fichier quelconque");
+
+        Assert.True(InstructionDesk.IsSameOriginal(piece, path, pagesInFile: 2));
+        Assert.False(InstructionDesk.IsSameOriginal(piece, path, pagesInFile: 3));
     }
 
     [Fact]

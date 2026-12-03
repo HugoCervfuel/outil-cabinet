@@ -224,29 +224,31 @@ internal sealed class InstructionWindow : Window
             }
         }).ToList());
 
+        // Si la fenêtre est fermée pendant la lecture d'un scan, toutes les pièces sont quand même ajoutées :
+        // les pages pas encore lues restent signalées, et « Lire le scan » les lira plus tard.
         var refused = new List<string>();
-        try
+        foreach (var (name, path, pages, error) in read)
         {
-            foreach (var (name, path, pages, error) in read)
+            if (error is not null)
             {
-                if (error is not null)
+                refused.Add($"{name} ({error})");
+            }
+            else if (Desk.FindDuplicate(dossier.Id, pages, path) is { } existing)
+            {
+                refused.Add($"{name} (déjà dans le dossier : « {existing.FileName} »)");
+            }
+            else
+            {
+                Desk.AddPiece(dossier.Id, name, await ReadScansAsync(path, name, pages), path);
+                if (!_closing.IsCancellationRequested)
                 {
-                    refused.Add($"{name} ({error})");
-                }
-                else if (Desk.FindDuplicate(dossier.Id, pages, path) is { } existing)
-                {
-                    refused.Add($"{name} (déjà dans le dossier : « {existing.FileName} »)");
-                }
-                else
-                {
-                    Desk.AddPiece(dossier.Id, name, await ReadScansAsync(path, name, pages), path);
                     RefreshPieces();
                 }
             }
         }
-        catch (OperationCanceledException)
+
+        if (_closing.IsCancellationRequested)
         {
-            // Fenêtre fermée pendant la lecture d'un scan : les pièces suivantes ne sont pas ajoutées.
             return;
         }
 
@@ -261,7 +263,7 @@ internal sealed class InstructionWindow : Window
     /// </summary>
     private async Task<IReadOnlyList<PiecePage>> ReadScansAsync(string path, string name, IReadOnlyList<PiecePage> pages)
     {
-        if (!_shell.Scans.CanRead)
+        if (!_shell.Scans.CanRead || _closing.IsCancellationRequested)
         {
             return pages;
         }
@@ -298,6 +300,23 @@ internal sealed class InstructionWindow : Window
 
         await RunAsync(async _ =>
         {
+            var same = await Task.Run(() =>
+            {
+                try
+                {
+                    // Le nombre de pages ne sert que pour une pièce ajoutée sans empreinte.
+                    return InstructionDesk.IsSameOriginal(piece, path, piece.FileHash is null ? DocumentReader.Read(path).Count : 0);
+                }
+                catch (Exception)
+                {
+                    return false;
+                }
+            });
+            if (!same)
+            {
+                return $"« {piece.FileName} » a changé depuis son ajout : ce n'est plus le même document. Ajoutez-le comme nouvelle pièce s'il doit figurer au dossier.";
+            }
+
             var before = piece.RecognizedPages().Count;
             var pages = await ReadScansAsync(path, piece.FileName, piece.Pages);
             var read = pages.Count(p => p.Recognized) - before;
@@ -386,7 +405,7 @@ internal sealed class InstructionWindow : Window
                 info.Children.Add(Ui.Text($"{Capitalize(PageList.Describe(recognized))} {read} automatiquement (scan) : relire l'original avant de citer", 12, brush: "Amber"));
             }
 
-            if (unread.Count > 0 && scans.CanRead && piece.OriginalPath is not null)
+            if (unread.Count > 0 && scans.CanRead && piece.OriginalPath is not null && DocumentReader.MayHoldScans(piece.FileName))
             {
                 var readScan = Ui.Secondary("Lire le scan", () => _ = ReadScanOfPieceAsync(piece));
                 readScan.IsEnabled = !_busy;
