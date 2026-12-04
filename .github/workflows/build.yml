@@ -3,17 +3,17 @@ name: build
 on:
   push:
     branches: ["**"]
-    tags: ["diagnostic-v*"]
 
 permissions:
-  contents: write
+  contents: read
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+  DOTNET_NOLOGO: "1"
 
 jobs:
-  build:
+  windows:
     runs-on: windows-latest
-    env:
-      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
-      DOTNET_NOLOGO: "1"
     steps:
       - uses: actions/checkout@v4
 
@@ -21,19 +21,104 @@ jobs:
         with:
           dotnet-version: 10.0.x
 
-      - name: Tests (Core et Windows)
+      # Comme sur un Windows français : la reconnaissance de caractères en français (absente de la machine de test).
+      - name: Reconnaissance de caractères en français
+        shell: pwsh
+        run: |
+          $name = 'Language.OCR~~~fr-FR~0.0.1.0'
+          if ((Get-WindowsCapability -Online -Name $name).State -ne 'Installed') { Add-WindowsCapability -Online -Name $name | Out-Null }
+          $state = (Get-WindowsCapability -Online -Name $name).State
+          Write-Host "Reconnaissance en français : $state"
+          if ($state -ne 'Installed') { Write-Error "Installation impossible."; exit 1 }
+
+      - name: Tests (tous les projets)
         run: dotnet test outil-cabinet.slnx -c Release
 
-      - name: Publication de l'exécutable
-        run: dotnet publish src/Cabinet.Diagnostic -c Release -o publish
+      - name: Diagnostic Windows
+        run: dotnet publish src/Cabinet.Diagnostic -c Release -o publish/diagnostic
+
+      - name: Outil de cabinet pour Windows
+        run: dotnet publish src/Cabinet.App -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -o publish/win
+
+      - name: Démarrage réel de l'application Windows (15 secondes)
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath publish/win/OutilCabinet.exe -PassThru
+          Start-Sleep -Seconds 15
+          if ($p.HasExited) { Write-Error "L'application s'est arrêtée au démarrage (code $($p.ExitCode))."; exit 1 }
+          Write-Host "L'application tourne toujours après 15 secondes."
+          Stop-Process -Id $p.Id
+
+      - name: Lecture d'un scan par l'application Windows publiée
+        shell: pwsh
+        run: |
+          $p = Start-Process -FilePath publish/win/OutilCabinet.exe -ArgumentList '--lire-scan', 'tests/fixtures/scans/scan.pdf', 'scan-lu.txt' -PassThru -Wait
+          if (Test-Path scan-lu.txt) { Get-Content scan-lu.txt }
+          if ($p.ExitCode -ne 0) { Write-Error "Lecture du scan impossible (code $($p.ExitCode))."; exit 1 }
+          if (-not (Select-String -Path scan-lu.txt -Pattern 'Roussel' -Quiet)) { Write-Error "Le texte attendu n'a pas été lu."; exit 1 }
+          if (Select-String -Path scan-lu.txt -SimpleMatch 'reconnaissance du fran' -Quiet) { Write-Error "Le français n'a pas été utilisé."; exit 1 }
 
       - uses: actions/upload-artifact@v4
         with:
           name: Diagnostic-OutilCabinet
-          path: publish/Diagnostic-OutilCabinet.exe
+          path: publish/diagnostic/Diagnostic-OutilCabinet.exe
 
-      - name: Release
-        if: startsWith(github.ref, 'refs/tags/diagnostic-v')
-        uses: softprops/action-gh-release@v2
+      - uses: actions/upload-artifact@v4
         with:
-          files: publish/Diagnostic-OutilCabinet.exe
+          name: OutilCabinet-Windows
+          path: publish/win/OutilCabinet.exe
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Tests (cœur et observation du poste sur macOS)
+        run: |
+          dotnet test tests/Cabinet.Core.Tests -c Release
+          dotnet test tests/Cabinet.Platform.Tests -c Release
+          dotnet test tests/Cabinet.Diagnostic.Core.Tests -c Release
+          dotnet test tests/Cabinet.Mail.Tests -c Release
+          dotnet test tests/Cabinet.Ai.Tests -c Release
+          dotnet test tests/Cabinet.Documents.Tests -c Release
+          dotnet test tests/Cabinet.MailSync.Tests -c Release
+
+      - name: Application Mac (Apple Silicon)
+        run: scripts/package-mac.sh osx-arm64
+
+      - name: Application Mac (Intel)
+        run: scripts/package-mac.sh osx-x64
+
+      - name: Démarrage réel de l'application Mac (15 secondes)
+        run: |
+          APP="publish/mac-osx-arm64/Outil de cabinet.app"
+          "$APP/Contents/MacOS/OutilCabinet" > app-mac.log 2>&1 &
+          PID=$!
+          sleep 15
+          cat app-mac.log
+          if kill -0 "$PID" 2>/dev/null; then
+            echo "L'application tourne toujours après 15 secondes."
+            kill "$PID"
+          else
+            echo "L'application s'est arrêtée au démarrage."
+            exit 1
+          fi
+          "$APP/Contents/MacOS/OutilCabinet" --lire-scan tests/fixtures/scans/scan.pdf scan-lu.txt || { cat scan-lu.txt; echo "Lecture du scan impossible."; exit 1; }
+          cat scan-lu.txt
+          grep -q Roussel scan-lu.txt || { echo "Le texte attendu n'a pas été lu."; exit 1; }
+          spctl --assess --type execute -vv "$APP" || true
+          codesign -dv "$APP" 2>&1 | head -5
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OutilCabinet-Mac-AppleSilicon
+          path: publish/mac-osx-arm64/OutilCabinet-osx-arm64.dmg
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: OutilCabinet-Mac-Intel
+          path: publish/mac-osx-x64/OutilCabinet-osx-x64.dmg

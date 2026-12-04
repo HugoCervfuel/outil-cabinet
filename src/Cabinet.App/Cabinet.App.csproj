@@ -1,0 +1,40 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <RootNamespace>Cabinet.App</RootNamespace>
+    <AssemblyName>OutilCabinet</AssemblyName>
+    <Product>Outil de cabinet</Product>
+    <Version>0.1.0</Version>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <AvaloniaUseCompiledBindingsByDefault>true</AvaloniaUseCompiledBindingsByDefault>
+    <SatelliteResourceLanguages>fr</SatelliteResourceLanguages>
+    <!-- Pas de documentation XML des bibliothèques à côté de l'exécutable (celle du SDK Windows pèse 14 Mo). -->
+    <AllowedReferenceRelatedFileExtensions>.pdb</AllowedReferenceRelatedFileExtensions>
+  </PropertyGroup>
+  <ItemGroup>
+    <AvaloniaResource Include="Assets\**" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="Avalonia" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Desktop" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Themes.Fluent" Version="12.1.5" />
+    <PackageReference Include="Avalonia.Fonts.Inter" Version="12.1.5" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Cabinet.Platform\Cabinet.Platform.csproj" />
+    <ProjectReference Include="..\Cabinet.Mail\Cabinet.Mail.csproj" />
+    <ProjectReference Include="..\Cabinet.MailSync\Cabinet.MailSync.csproj" />
+    <ProjectReference Include="..\Cabinet.Ai\Cabinet.Ai.csproj" />
+    <ProjectReference Include="..\Cabinet.Documents\Cabinet.Documents.csproj" />
+  </ItemGroup>
+  <!-- Lecture des scans sous Windows : embarquée sauf dans les versions Mac (inutile là-bas, 25 Mo). -->
+  <PropertyGroup Condition="'$(RuntimeIdentifier)' == '' Or $(RuntimeIdentifier.StartsWith('win'))">
+    <DefineConstants>$(DefineConstants);WINDOWS_OCR</DefineConstants>
+    <IncludeWindowsOcr>true</IncludeWindowsOcr>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(IncludeWindowsOcr)' == 'true'">
+    <ProjectReference Include="..\Cabinet.Platform.Windows\Cabinet.Platform.Windows.csproj" />
+  </ItemGroup>
+</Project>
